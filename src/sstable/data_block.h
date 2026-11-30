@@ -27,28 +27,25 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Default target size of one uncompressed -Data.adb block.  A block holds whole
-// records only; it may exceed the target by at most one record.
+// Default target size of one uncompressed -Data.adb block.  Blocks hold whole
+// records only and may exceed the target by one record.
 inline constexpr size_t kDefaultDataBlockSize = 32 * 1024; // 32KB
 
-// Hard ceiling on an uncompressed data block.  This bounds the buffer the
-// reader allocates after decompression, so corrupt compression metadata cannot
-// request an unbounded allocation.  A record larger than this cannot be stored
-// inline; the DB layer must route it to the vLog.
+// Hard ceiling on an uncompressed data block; bounds the post-decompression
+// allocation.  Larger values cannot be stored inline and must go to the vLog.
 inline constexpr size_t kMaxDataBlockSize = 64 * 1024 * 1024; // 64MB
 
-// On-disk header for one -Data.adb block: the uncompressed byte length.  The
-// stored (possibly compressed) length is carried by the index slot, so the
-// block itself needs no length field.
+// On-disk header of a -Data.adb block: the uncompressed byte length.  The stored
+// length comes from the index slot.  See SSTABLE_FORMAT.md section 1a.
 inline constexpr size_t kDataBlockHeaderSize = sizeof(uint32_t);
 
-// Appends the fixed-width block header for `uncompressed_size` to *dst.
+// Appends the block header for `uncompressed_size` to *dst.
 inline void append_data_block_header(std::string *dst, uint32_t uncompressed_size) {
     put_fixed_32(dst, uncompressed_size);
 }
 
-// Parses a block header from the front of `stored`.  On success sets
-// *uncompressed_size and *payload to the bytes that follow the header.
+// Parses a block header from the front of `stored`, setting *uncompressed_size
+// and *payload to the bytes that follow it.  Returns false if truncated.
 inline bool parse_data_block_header(std::string_view stored, uint32_t *uncompressed_size, std::string_view *payload) {
     if (stored.size() < kDataBlockHeaderSize) { return false; }
     if (uncompressed_size != nullptr) { *uncompressed_size = decode_fixed_32(stored.data()); }
@@ -56,15 +53,10 @@ inline bool parse_data_block_header(std::string_view stored, uint32_t *uncompres
     return true;
 }
 
-// Builds one uncompressed -Data.adb block by concatenating whole data records
-// (the same record layout written by DataRecordWriter).  Like IndexBlockBuilder
-// it is an in-memory segment builder: it does not perform I/O and does not
-// compress.  TableBuilder compresses and frames the finished block, and records
-// its location in the index.
-//
-// Only Inline and Tombstone records belong in a data block.  Blob values live
-// in the vLog and are addressed directly from the index, and Compressed is a
-// vLog-only entry type.
+// Builds one uncompressed -Data.adb block from whole data records.  It performs
+// no I/O and no compression; TableBuilder compresses and frames the result.
+// Only Inline and Tombstone records belong here: blobs live in the vLog and
+// Compressed is vLog-only.
 class DataBlockBuilder {
   public:
     enum class AddResult {
@@ -79,12 +71,11 @@ class DataBlockBuilder {
     DataBlockBuilder(const DataBlockBuilder &) = delete;
     DataBlockBuilder &operator=(const DataBlockBuilder &) = delete;
 
-    // Appends one whole record.  A record is never split across blocks.  When
-    // the current block is non-empty and the new record would push it past
-    // target_size(), nothing is written and Full is returned so the caller can
-    // flush and retry.  An empty block accepts a single oversized record (up to
-    // kMaxDataBlockSize).  On Added, *in_block_offset (when non-null) receives
-    // the byte offset of the record inside the block.
+    // Appends one whole record; records are never split across blocks.  When a
+    // non-empty block would overflow, nothing is written and Full is returned so
+    // the caller can flush and retry.  An empty block accepts one oversized
+    // record up to kMaxDataBlockSize.  On Added, *in_block_offset (if non-null)
+    // receives the record's offset inside the block.
     AddResult add(std::string_view key, std::string_view value, EntryType type, uint64_t timestamp,
                   uint32_t *in_block_offset);
 
@@ -112,8 +103,7 @@ class DataBlockBuilder {
     bool sealed_ = false;
 };
 
-// One decoded data-block record.  The views point into the block buffer the
-// reader was constructed from and must not outlive it.
+// One decoded data-block record.  The views point into the block buffer.
 struct DataBlockEntry {
     std::string_view key;
     std::string_view value;
@@ -123,10 +113,9 @@ struct DataBlockEntry {
     uint32_t in_block_offset = 0;
 };
 
-// Parses and validates one uncompressed -Data.adb block.  This is the data-block
-// counterpart of IndexBlockReader: it owns no I/O, decompresses nothing, and
-// exposes entries plus an Iterator over them.  Every record is CRC-checked while
-// the block is parsed, so a malformed block is rejected by valid().
+// Parses and validates one uncompressed -Data.adb block.  It performs no I/O and
+// no decompression; every record is CRC-checked, and valid() is false for a
+// malformed block.
 class DataBlockReader {
   public:
     explicit DataBlockReader(std::string_view block);
@@ -144,15 +133,12 @@ class DataBlockReader {
     // Index of the first entry whose key is >= `target` under `cmp`, or size().
     size_t lower_bound(std::string_view target, const Comparator &cmp) const;
 
-    // Finds the entry that starts at `in_block_offset`.  Returns false when no
-    // record starts there (an index slot pointing into the middle of a record is
-    // corruption).
+    // Finds the entry starting at `in_block_offset`; false when no record starts
+    // there (which means the slot is corrupt).
     bool find_offset(uint32_t in_block_offset, size_t *index) const;
 
-    // Heap-allocated iterator over the block in record order: key() is the user
-    // key and value() is the raw record value.  The caller owns it and must keep
-    // this reader (and its block buffer) alive.  A malformed block yields an
-    // error iterator; an empty block yields an empty iterator.
+    // Heap-allocated iterator over the block in record order (caller deletes).
+    // This reader and its buffer must outlive it.
     Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
   private:

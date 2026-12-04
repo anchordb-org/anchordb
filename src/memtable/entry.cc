@@ -108,7 +108,7 @@ std::string_view MemtableEntry::decode_value(const char *value_field) {
     return std::string_view(p, value_size);
 }
 
-LookUpKey::LookUpKey(std::string_view user_key, uint64_t timestamp, EntryType type)
+LookupKey::LookupKey(std::string_view user_key, uint64_t timestamp, EntryType type)
     : timestamp_(timestamp), type_(type) {
     assert(is_valid_entry_type(type));
     assert(user_key.size() <= UINT32_MAX);

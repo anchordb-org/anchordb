@@ -22,13 +22,10 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Block-based bump ("arena") allocator.  Memory is handed out from large blocks
+// Block-based arena allocator. Memory is handed out from large blocks
 // and never freed individually; the whole arena is reclaimed by `reset()` or
 // destruction, which makes it cheap to allocate many small, short-lived objects
 // (e.g. memtable skiplist nodes).
-//
-// Blocks come from the global `operator new[]`; tcmalloc is linked into the
-// final binary, so no per-call allocator wrapper is needed here.
 class Arena {
   public:
     explicit Arena(const uint32_t block_size);

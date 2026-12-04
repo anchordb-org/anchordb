@@ -87,7 +87,7 @@ class MemtableIterator final : public EntryIterator {
     void next() override { iter_.next(); }
     void prev() override { iter_.prev(); }
     void seek(std::string_view key) override {
-        LookUpKey lookup(key, UINT64_MAX, EntryType::Blob);
+        LookupKey lookup(key, UINT64_MAX, EntryType::Blob);
         iter_.seek(lookup.memtable_key().data());
     }
     void seek_to_first() override { iter_.seek_to_first(); }
@@ -184,7 +184,7 @@ class MemTable {
     // it.  Returns true and fills *out for any entry, including a tombstone;
     // returns false when the key is absent (leaving *out untouched) or on
     // corruption (setting *s).
-    bool get_raw(const LookUpKey &key, ValueRef *out, Status *s);
+    bool get(const LookupKey &key, ValueRef *out, Status *s);
 
   private:
     friend class MemtableIterator;

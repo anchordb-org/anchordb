@@ -109,14 +109,14 @@ class MemtableEntry {
 //
 // Uses a small-buffer optimization: keys up to ~190 bytes fit in the inline
 // `space_` array, avoiding a heap allocation.
-class LookUpKey {
+class LookupKey {
   public:
-    LookUpKey(std::string_view user_key, uint64_t timestamp, EntryType type);
+    LookupKey(std::string_view user_key, uint64_t timestamp, EntryType type);
 
-    LookUpKey(const LookUpKey &) = delete;
-    LookUpKey &operator=(const LookUpKey &) = delete;
+    LookupKey(const LookupKey &) = delete;
+    LookupKey &operator=(const LookupKey &) = delete;
 
-    ~LookUpKey() {
+    ~LookupKey() {
         if (start_ != space_) delete[] start_;
     }
 

@@ -111,7 +111,7 @@ Status MemTable::add(uint64_t timestamp, EntryType type, std::string_view key, s
     return Status::ok();
 }
 
-bool MemTable::get_raw(const LookUpKey &key, ValueRef *out, Status *s) {
+bool MemTable::get(const LookupKey &key, ValueRef *out, Status *s) {
     if (out == nullptr) {
         if (s != nullptr) { *s = Status::invalid_argument("memtable: null value ref"); }
         return false;

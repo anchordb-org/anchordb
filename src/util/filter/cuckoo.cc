@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "cuckoo_filter.h"
+#include "cuckoo.h"
 #include <string_view>
 
 #include "anchordb/anchordb_namespace.h"

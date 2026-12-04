@@ -15,9 +15,9 @@
 #include "anchordb/filter.h"
 
 #include "anchordb/anchordb_namespace.h"
-#include "bloom_filter.h"
-#include "cuckoo_filter.h"
-#include "ribbon_filter.h"
+#include "bloom.h"
+#include "cuckoo.h"
+#include "ribbon.h"
 
 namespace ANCHORDB_NAMESPACE {
 

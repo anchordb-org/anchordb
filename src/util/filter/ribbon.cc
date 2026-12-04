@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "ribbon.h"
 #include "anchordb/anchordb_namespace.h"
-#include "ribbon_filter.h"
 #include <algorithm>
 #include <bit>
 #include <cstddef>
@@ -68,8 +68,12 @@ void ribbon_create(const void *state_ptr, const std::string_view *keys, size_t n
             const size_t p = pivot_row[col];
 
             if (p != k_no_pivot) {
-                // Column already has a pivot — eliminate this bit.
-                row ^= mask[p];
+                // Column already has a pivot — eliminate this bit.  mask[p] is
+                // stored relative to its own start column, so shift it onto this
+                // row's coordinate system before XOR-ing.  Rows are processed in
+                // ascending start order, so start[p] <= base and the shift keeps
+                // every pivot bit inside the 64-bit window.
+                row ^= mask[p] >> (base - start[p]);
                 target ^= rhs[p];
             } else {
                 // Free column — record as pivot and store the reduced row.

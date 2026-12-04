@@ -13,7 +13,7 @@
 // limitations under the License.
 
 #include "anchordb/anchordb_namespace.h"
-#include "bloom_filter.h"
+#include "bloom.h"
 
 namespace ANCHORDB_NAMESPACE {
 

@@ -19,6 +19,8 @@
 #include "util/hash.h"
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -60,18 +62,28 @@ struct RibbonState {
     size_t bits_per_key;
 };
 
+// Filter is copied by value all over the engine (Options, TableCache,
+// TableBuilder, TableReader, ...), so a heap-owned `state` cannot be freed
+// safely: no copy knows whether it is the last owner.  Built-in states are
+// therefore interned for the process lifetime and freed by `states`' destructor
+// at shutdown; the Filter carries no owning pointer and `destroy` stays null.
+inline const RibbonState *intern_ribbon_state(size_t bits_per_key) {
+    static std::mutex mutex;
+    static std::map<size_t, RibbonState> states;
+    const std::lock_guard<std::mutex> lock(mutex);
+    return &states.try_emplace(bits_per_key, RibbonState{bits_per_key}).first->second;
+}
+
 inline const char *ribbon_name(const void *state_ptr) { return "anchordb.BuiltinRibbonFilter"; }
 
 void ribbon_create(const void *state_ptr, const std::string_view *keys, size_t n, std::string *dst);
 
 bool ribbon_match(const void *state_ptr, std::string_view key, std::string_view ribbon_filter);
 
-inline void ribbon_destroy(const void *state_ptr) { delete static_cast<const RibbonState *>(state_ptr); }
-
 inline Filter make_ribbon_filter(size_t bits_per_key) {
     size_t bits_per_key_ = (bits_per_key >= 2) ? bits_per_key : 10;
-    auto *state = new RibbonState{bits_per_key_};
-    return Filter{state, &ribbon_name, &ribbon_create, &ribbon_match, &ribbon_destroy};
+    const RibbonState *state = intern_ribbon_state(bits_per_key_);
+    return Filter{state, &ribbon_name, &ribbon_create, &ribbon_match, nullptr};
 }
 
 } // namespace ANCHORDB_NAMESPACE

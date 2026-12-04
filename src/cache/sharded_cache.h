@@ -37,8 +37,6 @@ namespace ANCHORDB_NAMESPACE {
 //   void   erase(std::string_view, uint64_t);
 //   void   prune();
 //   size_t total_charge() const;
-//
-// That way the sharded Cache facade lives here once, not in every policy.
 template <typename Shard, typename Entry> class ShardedCache final : public Cache {
   public:
     explicit ShardedCache(size_t capacity, MapType t) {

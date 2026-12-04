@@ -14,8 +14,8 @@
 
 #pragma once
 
-#include "swiss_map.h"
-#include "util.h"
+#include "cache/detail/swiss_map.h"
+#include "cache/util.h"
 #include <cassert>
 #include <cstddef>
 
@@ -25,16 +25,16 @@ namespace ANCHORDB_NAMESPACE {
 
 // Intrusive circular doubly-linked list of ClockProHandle nodes, with an index
 // map giving O(1) lookup, insert and remove by key.
-class CircularRing {
+class Ring {
   public:
-    CircularRing() = default;
-    ~CircularRing() { clear(); }
+    Ring() = default;
+    ~Ring() { clear(); }
 
-    CircularRing(const CircularRing &) = delete;
-    CircularRing &operator=(const CircularRing &) = delete;
+    Ring(const Ring &) = delete;
+    Ring &operator=(const Ring &) = delete;
 
-    CircularRing(CircularRing &&other) noexcept;
-    CircularRing &operator=(CircularRing &&other) noexcept;
+    Ring(Ring &&other) noexcept;
+    Ring &operator=(Ring &&other) noexcept;
 
     bool is_empty() const { return head_ == nullptr; }
     size_t size() const { return size_; }

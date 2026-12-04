@@ -14,8 +14,8 @@
 
 #pragma once
 
+#include "cache/util.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util.h"
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -40,13 +40,9 @@ template <typename T> class SwissMap {
     }
 
     const char *name() const { return "anchordb.SwissMap"; }
-
     bool contains(HashedKey key) const;
-
     T get(const HashedKey key) const;
-
     void insert(HashedKey key, T value);
-
     T remove(HashedKey key);
 
     // Resets the map to empty while preserving the current capacity.

@@ -28,49 +28,39 @@ target_sources(anchordb
             include
         FILES
             include/anchordb/anchordb_namespace.h
-            include/anchordb/export.h
+            include/anchordb/cache.h
             include/anchordb/comparator.h
             include/anchordb/compressor.h
-            include/anchordb/iterator.h
-            include/anchordb/status.h
-            include/anchordb/filter.h
             include/anchordb/env.h
-            include/anchordb/cache.h
+            include/anchordb/export.h
+            include/anchordb/filter.h
+            include/anchordb/iterator.h
             include/anchordb/options.h
+            include/anchordb/status.h
 )
 
 target_sources(anchordb
     PRIVATE
-        src/memtable/skiplist.h
-        src/memtable/entry.h
-        src/memtable/entry.cc
-        src/memtable/table.h
-        src/memtable/table.cc
-        src/util/coding.h
-        src/util/coding.cc
-        src/util/crc32.h
-        src/util/crc32.cc
-        src/env/env.cc
-        src/env/env_default.h
-        src/file/filename.h
-        src/file/filename.cc
-        src/file/sync_io.h
-        src/util/aligned_buffer.h
-        src/util/arena.h
-        src/util/arena.cc
-        src/util/comparator.cc
-        src/util/compressor.cc
-        src/util/status.cc
-        src/util/random.h
-        src/util/hash.h
-        src/util/hash.cc
-        src/util/filter/bloom_filter.h
-        src/util/filter/bloom_filter.cc
-        src/util/filter/cuckoo_filter.h
-        src/util/filter/cuckoo_filter.cc
-        src/util/filter/ribbon_filter.h
-        src/util/filter/ribbon_filter.cc
-        src/util/filter/filter.cc
+        src/cache/cache.cc
+        src/cache/cache_key.h
+        src/cache/cache_wrapper.h
+        src/cache/key_index.h
+        src/cache/sharded_cache.h
+        src/cache/util.h
+        src/cache/arc.h
+        src/cache/arc.cc
+        src/cache/clockpro.h
+        src/cache/clockpro.cc
+        src/cache/lirs.h
+        src/cache/lirs.cc
+        src/cache/lru.h
+        src/cache/lru.cc
+        src/cache/detail/ring.h
+        src/cache/detail/ring.cc
+        src/cache/detail/swiss_map.h
+        src/cache/detail/robinhood_map.h
+        src/cache/detail/linear_map.h
+        src/cache/detail/list.h
         src/db/db_format.h
         src/db/file_metadata.h
         src/db/flush.h
@@ -95,27 +85,35 @@ target_sources(anchordb
         src/db/entry_iterator.cc
         src/db/resolving_iterator.h
         src/db/resolving_iterator.cc
-        src/cache/cache.cc
-        src/cache/cache_key.h
-        src/cache/cache_wrapper.h
-        src/cache/key_index.h
-        src/cache/sharded_cache.h
-        src/cache/util.h
-        src/cache/lru.h
-        src/cache/lru.cc
-        src/cache/lirs.h
-        src/cache/lirs.cc
-        src/cache/clock_pro.h
-        src/cache/clock_pro.cc
-        src/cache/circular_ring.h
-        src/cache/circular_ring.cc
-        src/cache/swiss_map.h
-        src/cache/robinhood_map.h
-        src/cache/linear_prob_map.h
-        src/cache/list.h
-        src/util/thread_pool.h
-        src/cache/arc.h
-        src/cache/arc.cc
+        src/db/pending_read.h
+        src/db/batch_driver.h
+        src/db/batch_driver.cc
+        src/db/point_lookup_op.h
+        src/db/point_lookup_op.cc
+        src/db/memtable_lookup_op.h
+        src/db/memtable_lookup_op.cc
+        src/db/blob_resolve_op.h
+        src/db/blob_resolve_op.cc
+        src/db/point_lookup.h
+        src/db/point_lookup.cc
+        src/db/iterator_seek_op.h
+        src/db/iterator_seek_op.cc
+        src/db/iterator_prefetch_op.h
+        src/db/iterator_prefetch_op.cc
+        src/db/merge_scan.h
+        src/db/merge_scan.cc
+        src/db/compaction_scan.h
+        src/db/compaction_scan.cc
+        src/env/env.cc
+        src/env/env_default.h
+        src/file/filename.h
+        src/file/filename.cc
+        src/file/sync_io.h
+        src/memtable/entry.h
+        src/memtable/entry.cc
+        src/memtable/skiplist.h
+        src/memtable/table.h
+        src/memtable/table.cc
         src/port/port.h
         src/port/port_thread.h
         src/port/port_stdcxx.h
@@ -125,22 +123,50 @@ target_sources(anchordb
         src/sstable/block_cache.cc
         src/sstable/data_record.h
         src/sstable/data_record.cc
-        src/sstable/filter.cc
         src/sstable/filter.h
-        src/sstable/index_block.cc
+        src/sstable/filter.cc
         src/sstable/index_block.h
-        src/sstable/summary.cc
+        src/sstable/index_block.cc
         src/sstable/summary.h
+        src/sstable/summary.cc
         src/sstable/table_file_set.h
-        src/sstable/table_builder.cc
         src/sstable/table_builder.h
-        src/sstable/table_reader.cc
+        src/sstable/table_builder.cc
         src/sstable/table_reader.h
-        src/sstable/table_cache.cc
+        src/sstable/table_reader.cc
         src/sstable/table_cache.h
+        src/sstable/table_cache.cc
+        src/sstable/table_cursor.h
+        src/sstable/table_cursor.cc
+        src/util/aligned_buffer.h
+        src/util/arena.h
+        src/util/arena.cc
+        src/util/coding.h
+        src/util/coding.cc
+        src/util/comparator.cc
+        src/util/compressor.cc
+        src/util/crc32.h
+        src/util/crc32.cc
+        src/util/hash.h
+        src/util/hash.cc
+        src/util/random.h
+        src/util/status.cc
+        src/util/thread_pool.h
+        src/util/filter/bloom.h
+        src/util/filter/bloom.cc
+        src/util/filter/cuckoo.h
+        src/util/filter/cuckoo.cc
+        src/util/filter/ribbon.h
+        src/util/filter/ribbon.cc
+        src/util/filter/filter.cc
 )
 
-if (WIN32)
+# Currently these implementations are stale and commented out.
+# they don't align with current changes.
+# windows specific port will come sooner once the core public API stables
+# and internals get a stable architecture.
+# till then these can be moved or removed without any concern
+if(WIN32)
     target_sources(anchordb
         PRIVATE
             src/port/win/env_win.h
@@ -155,11 +181,11 @@ if (WIN32)
     # IOCP is part of the Windows SDK, no separate package needed.
     # Kernel32.lib provides the IOCP functions (CreateIoCompletionPort, etc.)
     target_link_libraries(anchordb PRIVATE kernel32)
-elseif (UNIX AND NOT APPLE)
+elseif(UNIX AND NOT APPLE)
     target_sources(anchordb
         PRIVATE
-            src/env/posix.h
             src/env/posix.cc
+            src/env/posix.h
             src/file/file_meta.h
             src/file/limiter.h
             src/file/lock_table.h
@@ -167,13 +193,12 @@ elseif (UNIX AND NOT APPLE)
             src/file/random_access_reader.h
             src/file/read_batcher.cc
             src/file/read_batcher.h
-            src/file/sequential_reader.h
             src/file/sequential_reader.cc
+            src/file/sequential_reader.h
             src/file/writer.cc
             src/file/writer.h
             src/port/port_posix.h
             src/util/posix_logger.h
-
     )
 
     # Locate and link liburing for the io_uring engine layer. io_uring is
@@ -235,13 +260,13 @@ check_cxx_symbol_exists(fdatasync "unistd.h" HAS_FDATASYNC)
 check_cxx_symbol_exists(F_FULLFSYNC "fcntl.h" HAS_FULLFSYNC)
 check_cxx_symbol_exists(O_CLOEXEC "fcntl.h" HAS_O_CLOEXEC)
 
-if (HAS_FDATASYNC)
+if(HAS_FDATASYNC)
     target_compile_definitions(anchordb PRIVATE HAS_FDATASYNC=1)
 elseif(HAS_FULLFSYNC)
     target_compile_definitions(anchordb PRIVATE HAS_FULLFSYNC=1)
 endif()
 
-if (HAS_O_CLOEXEC)
+if(HAS_O_CLOEXEC)
     target_compile_definitions(anchordb PRIVATE HAS_O_CLOEXEC=1)
 endif()
 
@@ -282,11 +307,7 @@ else()
     message(STATUS "ZLIB NOT found. Disabling ZLIB support.")
 endif()
 
-# ---------- tcmalloc (process-wide allocator) ----------
-# Linked PUBLIC so the override reaches every consumer of anchordb. Linking
-# libtcmalloc interposes the global operator new/delete and malloc/free, so the
-# Arena's blocks and any other heap allocation are served by tcmalloc instead of
-# the OS allocator. No wrapper type is involved.
+# tcmalloc (process-wide allocator)
 if(ANCHORDB_USE_TCMALLOC)
     find_package(PkgConfig REQUIRED)
     pkg_check_modules(TCMALLOC libtcmalloc)
@@ -294,8 +315,7 @@ if(ANCHORDB_USE_TCMALLOC)
         target_link_libraries(anchordb PUBLIC ${TCMALLOC_LIBRARIES})
         target_include_directories(anchordb PUBLIC ${TCMALLOC_INCLUDE_DIRS})
         # Lets code that trades CPU for allocation pick its strategy per
-        # configuration (interrogated in port/port.h).  PUBLIC because it must
-        # describe the allocator of the final binary, not just this library.
+        # configuration (interrogated in port/port.h).
         target_compile_definitions(anchordb PUBLIC ANCHORDB_HAS_TCMALLOC=1)
         message(STATUS "tcmalloc found! Linking it globally as the allocator.")
     else()
@@ -306,17 +326,38 @@ else()
     message(STATUS "ANCHORDB_USE_TCMALLOC=OFF: using the system allocator")
 endif()
 
-# ---------- testing not set up yet ----------
 
-# enable_testing()
+# Test Setup
 
-# add_executable(anchordb_test test_main.cpp)
-# target_link_libraries(anchordb_test PRIVATE
-#     GTest::gtest_main  # Provides the standard main() entry point for tests
-#     GTest::gtest       # Core GoogleTest library
-#     # Link your storage engine library/objects here too
-# )
+enable_testing()
 
-# # Enable CTest integration so you can run tests with 'ctest'
-# include(GoogleTest)
-# gtest_discover_tests(anchordb_test)
+find_package(GTest CONFIG REQUIRED)
+
+add_executable(anchordb_tests
+    tests/test_main.cc
+    tests/cache/detail/linear_map_test.cc
+    tests/cache/detail/list_test.cc
+    tests/cache/detail/ring_test.cc
+    tests/cache/detail/robinhood_map_test.cc
+    tests/cache/detail/swiss_map_test.cc
+    tests/cache/arc_test.cc
+    tests/cache/lirs_test.cc
+    tests/cache/clockpro_test.cc
+    tests/cache/lru_test.cc
+    tests/cache/sharded_cache_test.cc
+)
+
+target_link_libraries(anchordb_tests
+    PRIVATE
+        anchordb
+        GTest::gtest_main
+)
+
+target_include_directories(anchordb_tests
+    PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src
+        ${CMAKE_CURRENT_SOURCE_DIR}/tests
+)
+
+include(GoogleTest)
+gtest_discover_tests(anchordb_tests)

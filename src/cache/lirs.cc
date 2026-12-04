@@ -197,10 +197,28 @@ void LIRSCache::erase(std::string_view key, uint64_t hash) {
 
 void LIRSCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
-    while (!hir_list_.is_empty()) {
-        LIRSHandle *e = hir_list_.back();
-        map_.remove(HashedKey{e->key(), e->hash});
-        finish_erase(e);
+
+    // Discard every entry that is not pinned by a caller handle.  refs == 1 is
+    // the cache's own reference; refs > 1 means a caller still holds a handle,
+    // so the entry must stay.  Entries live on the stack (S) and/or the HIR
+    // queue (Q), and finish_erase() unlinks from whichever lists hold them.
+    // We drain from the back of each list and stop when neither tail is
+    // reclaimable; a pinned entry at a tail therefore keeps the entries behind
+    // it resident, which is a safe (if conservative) outcome.
+    while (true) {
+        LIRSHandle *victim = nullptr;
+        for (List<LIRSHandle *> *list : {&hir_list_, &stack_}) {
+            if (list->is_empty()) { continue; }
+            LIRSHandle *tail = list->back();
+            if (tail->refs <= 1) {
+                victim = tail;
+                break;
+            }
+        }
+        if (victim == nullptr) { break; }
+
+        map_.remove(HashedKey{victim->key(), victim->hash});
+        finish_erase(victim);
     }
 }
 

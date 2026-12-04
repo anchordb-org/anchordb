@@ -12,20 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "circular_ring.h"
+#include "ring.h"
 #include <cassert>
 
 #include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
-CircularRing::CircularRing(CircularRing &&other) noexcept
-    : head_(other.head_), index_map_(std::move(other.index_map_)), size_(other.size_) {
+Ring::Ring(Ring &&other) noexcept : head_(other.head_), index_map_(std::move(other.index_map_)), size_(other.size_) {
     other.head_ = nullptr;
     other.size_ = 0;
 }
 
-CircularRing &CircularRing::operator=(CircularRing &&other) noexcept {
+Ring &Ring::operator=(Ring &&other) noexcept {
     if (this != &other) {
         clear();
         head_ = other.head_;
@@ -38,7 +37,7 @@ CircularRing &CircularRing::operator=(CircularRing &&other) noexcept {
     return *this;
 }
 
-void CircularRing::push_back(HashedKey key, ClockProHandle *handle) {
+void Ring::push_back(HashedKey key, ClockProHandle *handle) {
     assert(handle != nullptr);
     if (contains(key)) return;
 
@@ -54,7 +53,7 @@ void CircularRing::push_back(HashedKey key, ClockProHandle *handle) {
     index_map_.insert(key, handle);
 }
 
-void CircularRing::insert_before(ClockProHandle *target, ClockProHandle *handle) {
+void Ring::insert_before(ClockProHandle *target, ClockProHandle *handle) {
     assert(target != nullptr);
     assert(handle != nullptr);
     HashedKey key{handle->key(), handle->hash};
@@ -65,7 +64,7 @@ void CircularRing::insert_before(ClockProHandle *target, ClockProHandle *handle)
     index_map_.insert(key, handle);
 }
 
-void CircularRing::insert_after(ClockProHandle *target, ClockProHandle *handle) {
+void Ring::insert_after(ClockProHandle *target, ClockProHandle *handle) {
     assert(target != nullptr);
     assert(handle != nullptr);
     HashedKey key{handle->key(), handle->hash};
@@ -76,7 +75,7 @@ void CircularRing::insert_after(ClockProHandle *target, ClockProHandle *handle) 
     index_map_.insert(key, handle);
 }
 
-void CircularRing::remove(ClockProHandle *handle) {
+void Ring::remove(ClockProHandle *handle) {
     if (handle == nullptr) return;
     HashedKey key{handle->key(), handle->hash};
 
@@ -85,13 +84,13 @@ void CircularRing::remove(ClockProHandle *handle) {
     size_--;
 }
 
-void CircularRing::remove(HashedKey key) {
+void Ring::remove(HashedKey key) {
     ClockProHandle *target = index_map_.get(key);
     assert(target != nullptr);
     remove(target);
 }
 
-void CircularRing::clear() {
+void Ring::clear() {
     if (head_ == nullptr) return;
 
     ClockProHandle *curr = head_;
@@ -107,14 +106,14 @@ void CircularRing::clear() {
     index_map_.clear();
 }
 
-void CircularRing::link_empty_(ClockProHandle *node) {
+void Ring::link_empty_(ClockProHandle *node) {
     assert(node != nullptr);
     head_ = node;
     node->next = node;
     node->prev = node;
 }
 
-void CircularRing::link_before_(ClockProHandle *target, ClockProHandle *node) {
+void Ring::link_before_(ClockProHandle *target, ClockProHandle *node) {
     assert(target != nullptr);
     assert(node != nullptr);
 
@@ -125,7 +124,7 @@ void CircularRing::link_before_(ClockProHandle *target, ClockProHandle *node) {
     target->prev = node;
 }
 
-void CircularRing::link_after_(ClockProHandle *target, ClockProHandle *node) {
+void Ring::link_after_(ClockProHandle *target, ClockProHandle *node) {
     assert(target != nullptr);
     assert(node != nullptr);
 
@@ -136,7 +135,7 @@ void CircularRing::link_after_(ClockProHandle *target, ClockProHandle *node) {
     target->next = node;
 }
 
-void CircularRing::unlink_(ClockProHandle *node) {
+void Ring::unlink_(ClockProHandle *node) {
     assert(node != nullptr);
 
     if (size_ == 1) {

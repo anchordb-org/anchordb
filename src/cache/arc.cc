@@ -170,6 +170,22 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
         map_.insert(handle_key, handle);
     }
 
+    // Enforce the capacity bound.  capacity_ is measured in charge units, but
+    // the ARC bookkeeping above (l1/l2 sizes vs capacity_) compares entry
+    // counts, so large charges can overshoot.  Demote unpinned LRU entries to
+    // ghosts (following the REPLACE rule) until usage fits, mirroring LRU's
+    // post-insert eviction.  Pinned entries live on the in_use_ lists and are
+    // skipped because replace() only touches the *_lru_ lists.
+    while (usage_ > capacity_) {
+        size_t before = usage_;
+        replace(hkey, false);
+        if (usage_ >= before) {
+            // Nothing left to evict (all remaining entries are pinned or there
+            // are no resident entries); stop to avoid spinning.
+            break;
+        }
+    }
+
     return handle;
 }
 

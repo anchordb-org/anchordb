@@ -15,8 +15,8 @@
 #pragma once
 
 #include "anchordb/options.h"
+#include "cache/detail/list.h"
 #include "cache/key_index.h"
-#include "cache/list.h"
 #include "cache/util.h"
 #include <cassert>
 #include <cstddef>

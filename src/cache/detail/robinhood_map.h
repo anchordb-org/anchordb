@@ -15,7 +15,7 @@
 #pragma once
 
 #include "anchordb/anchordb_namespace.h"
-#include "util.h"
+#include "cache/util.h"
 #include <bit>
 #include <cstddef>
 #include <cstdint>

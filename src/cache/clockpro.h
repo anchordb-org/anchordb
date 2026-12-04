@@ -15,7 +15,7 @@
 #pragma once
 
 #include "anchordb/options.h"
-#include "cache/circular_ring.h"
+#include "cache/detail/ring.h"
 #include "cache/key_index.h"
 #include "cache/util.h"
 #include <cassert>
@@ -124,7 +124,7 @@ class ClockProCache {
     size_t usage_;
     size_t hot_usage_;
 
-    CircularRing ring_;
+    Ring ring_;
     ClockProHandle *hand_cold_ = nullptr;
     ClockProHandle *hand_hot_ = nullptr;
     ClockProHandle *hand_test_ = nullptr;

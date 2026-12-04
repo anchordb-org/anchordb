@@ -22,10 +22,10 @@ Cache::~Cache() = default;
 
 Cache *new_cache(CacheType type, size_t capacity, MapType mt) {
     switch (type) {
-    case CacheType::LIRS: return new_lirs_cache(capacity, mt);
+    case CacheType::Lirs: return new_lirs_cache(capacity, mt);
     case CacheType::ClockPro: return new_clock_pro_cache(capacity, mt);
     case CacheType::Arc: return new_arc_cache(capacity, mt);
-    case CacheType::LRU:
+    case CacheType::Lru:
     default: return new_lru_cache(capacity, mt);
     }
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "clock_pro.h"
+#include "clockpro.h"
 #include "sharded_cache.h"
 
 #include "anchordb/anchordb_namespace.h"

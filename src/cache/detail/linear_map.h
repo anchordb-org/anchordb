@@ -14,7 +14,7 @@
 
 #pragma once
 
-#include "util.h"
+#include "cache/util.h"
 #include <bit>
 #include <cstddef>
 #include <cstdint>
@@ -27,10 +27,9 @@ namespace ANCHORDB_NAMESPACE {
 
 // Open-addressing hash map using linear probing.  Deletion uses backward-shift
 // rather than tombstones, so probe sequences stay contiguous.
-template <typename T> class LinearProbingMap {
+template <typename T> class LinearMap {
   public:
-    explicit LinearProbingMap(size_t initial_capacity = 16)
-        : capacity_(round_upto_power_of_two_(initial_capacity)), size_(0) {
+    explicit LinearMap(size_t initial_capacity = 16) : capacity_(round_upto_power_of_two_(initial_capacity)), size_(0) {
         buckets_.resize(capacity_);
     }
 
@@ -76,7 +75,7 @@ template <typename T> class LinearProbingMap {
     void resize_(size_t new_capacity);
 };
 
-template <typename T> bool LinearProbingMap<T>::contains(HashedKey key) const {
+template <typename T> bool LinearMap<T>::contains(HashedKey key) const {
     if (size_ == 0) return false;
 
     size_t idx = mask_(key.hash);
@@ -89,7 +88,7 @@ template <typename T> bool LinearProbingMap<T>::contains(HashedKey key) const {
     return false;
 }
 
-template <typename T> T LinearProbingMap<T>::get(HashedKey key) const {
+template <typename T> T LinearMap<T>::get(HashedKey key) const {
     if (size_ == 0) { return T(); }
 
     size_t idx = mask_(key.hash);
@@ -104,7 +103,7 @@ template <typename T> T LinearProbingMap<T>::get(HashedKey key) const {
     return T();
 }
 
-template <typename T> void LinearProbingMap<T>::insert(HashedKey key, T value) {
+template <typename T> void LinearMap<T>::insert(HashedKey key, T value) {
     // get()/contains() probe until an empty bucket, so reserve room for the new
     // entry and keep at least one empty slot.  Testing size_ (not size_ + 1)
     // allowed a one-slot table to become completely full.
@@ -126,7 +125,7 @@ template <typename T> void LinearProbingMap<T>::insert(HashedKey key, T value) {
     size_++;
 }
 
-template <typename T> T LinearProbingMap<T>::remove(HashedKey key) {
+template <typename T> T LinearMap<T>::remove(HashedKey key) {
     if (size_ == 0) return T();
 
     size_t idx = mask_(key.hash);
@@ -146,7 +145,7 @@ template <typename T> T LinearProbingMap<T>::remove(HashedKey key) {
     return T();
 }
 
-template <typename T> void LinearProbingMap<T>::shift_back_(size_t delete_idx) {
+template <typename T> void LinearMap<T>::shift_back_(size_t delete_idx) {
     size_t curr = delete_idx;
     size_t next = next_index_(curr);
 
@@ -165,7 +164,7 @@ template <typename T> void LinearProbingMap<T>::shift_back_(size_t delete_idx) {
     buckets_[curr] = Bucket{};
 }
 
-template <typename T> void LinearProbingMap<T>::resize_(size_t new_capacity) {
+template <typename T> void LinearMap<T>::resize_(size_t new_capacity) {
     std::vector<Bucket> old_buckets = std::move(buckets_);
     capacity_ = new_capacity;
     size_ = 0;

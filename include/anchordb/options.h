@@ -37,15 +37,15 @@ inline constexpr size_t kDefaultMaxVLogValueSize = 1024ull * 1024 * 1024; // 1 G
 // Selects the open-addressing hash-map backend used for cache indexes (see
 // src/cache/).  It affects cache performance, not on-disk format.
 enum class ANCHORDB_EXPORT MapType {
-    RobbinHood = 0x0,    // Robin Hood probing
-    LinearProbing = 0x1, // linear probing
-    Swiss = 0x2,         // Swiss-table grouped probing (default)
+    RobbinHood = 0x0, // Robin Hood probing
+    Linear = 0x1,     // linear probing
+    Swiss = 0x2,      // Swiss-table grouped probing (default)
 };
 
 // Selects the replacement policy of the open-table cache (see src/cache/).
 enum class ANCHORDB_EXPORT CacheType {
-    LRU = 0x0,      // least recently used
-    LIRS = 0x1,     // low inter-reference recency set
+    Lru = 0x0,      // least recently used
+    Lirs = 0x1,     // low inter-reference recency set
     ClockPro = 0x2, // CLOCK-Pro
     Arc = 0x3,      // adaptive replacement cache
 };
@@ -127,11 +127,11 @@ struct ANCHORDB_EXPORT Options {
     // Open-table cache: capacity in bytes and the replacement policy used to
     // implement it (see TableCache).
     size_t table_cache_size = 8 * 1024 * 1024;
-    CacheType table_cache_type = CacheType::LRU;
+    CacheType table_cache_type = CacheType::Lru;
     // Shared vLog reader cache: capacity in bytes and the replacement policy
     // used for the pool of open vLog file descriptors in the DB read path.
     size_t vlog_reader_cache_size = 8 * 1024 * 1024;
-    CacheType vlog_reader_cache_type = CacheType::LRU;
+    CacheType vlog_reader_cache_type = CacheType::Lru;
     // Block cache for decompressed -Data.adb blocks, sized by
     // block_cache_size.  Not owned by the database.  When null the DB creates
     // its own LRU cache of block_cache_size bytes and owns it; either way
@@ -140,7 +140,7 @@ struct ANCHORDB_EXPORT Options {
     // blocks across calls.
     Cache *block_cache = nullptr;
     size_t block_cache_size = 8 * 1024 * 1024;
-    CacheType block_cache_type = CacheType::LRU;
+    CacheType block_cache_type = CacheType::Lru;
 
     // Size at which the active memtable is flushed to an on-disk table.
     size_t write_buffer_size = 4 * 1024 * 1024;

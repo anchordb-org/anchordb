@@ -15,9 +15,9 @@
 #pragma once
 
 #include "anchordb/options.h"
-#include "cache/linear_prob_map.h"
-#include "cache/robinhood_map.h"
-#include "cache/swiss_map.h"
+#include "cache/detail/linear_map.h"
+#include "cache/detail/robinhood_map.h"
+#include "cache/detail/swiss_map.h"
 #include "cache/util.h"
 #include <cstddef>
 #include <variant>
@@ -35,7 +35,7 @@ template <typename T> class KeyIndex {
 
     KeyIndex(size_t capacity, MapType type) {
         switch (type) {
-        case MapType::LinearProbing: map_.template emplace<LinearProbingMap<T>>(capacity); break;
+        case MapType::Linear: map_.template emplace<LinearMap<T>>(capacity); break;
         case MapType::RobbinHood: map_.template emplace<RobinHoodMap<T>>(capacity); break;
         case MapType::Swiss: map_.template emplace<SwissMap<T>>(capacity); break;
         }
@@ -62,7 +62,7 @@ template <typename T> class KeyIndex {
     }
 
   private:
-    std::variant<LinearProbingMap<T>, RobinHoodMap<T>, SwissMap<T>> map_;
+    std::variant<LinearMap<T>, RobinHoodMap<T>, SwissMap<T>> map_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

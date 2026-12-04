@@ -14,8 +14,8 @@
 
 #pragma once
 
-#include "swiss_map.h"
-#include "util.h"
+#include "cache/detail/swiss_map.h"
+#include "cache/util.h"
 #include <cassert>
 
 #include "anchordb/anchordb_namespace.h"

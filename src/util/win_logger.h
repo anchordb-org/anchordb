@@ -50,9 +50,7 @@ class WinLogger final : public Logger {
         entry += thread_tag();
         entry += ' ';
         append_message(entry, format, arguments);
-        if (entry.empty() || entry.back() != '\n') {
-            entry += '\n';
-        }
+        if (entry.empty() || entry.back() != '\n') { entry += '\n'; }
 
         std::fwrite(entry.data(), 1, entry.size(), fp_);
         std::fflush(fp_);
@@ -71,18 +69,15 @@ class WinLogger final : public Logger {
         constexpr uint64_t k_epoch_offset = 116444736000000000ULL;
         const uint64_t unix_micros = (ticks.QuadPart - k_epoch_offset) / 10;
 
-        const std::time_t seconds =
-            static_cast<std::time_t>(unix_micros / 1000000);
+        const std::time_t seconds = static_cast<std::time_t>(unix_micros / 1000000);
         const int micros = static_cast<int>(unix_micros % 1000000);
 
         std::tm components{};
         ::localtime_s(&components, &seconds);
 
         char buffer[32];
-        std::snprintf(buffer, sizeof(buffer),
-                      "%04d/%02d/%02d-%02d:%02d:%02d.%06d",
-                      components.tm_year + 1900, components.tm_mon + 1,
-                      components.tm_mday, components.tm_hour, components.tm_min,
+        std::snprintf(buffer, sizeof(buffer), "%04d/%02d/%02d-%02d:%02d:%02d.%06d", components.tm_year + 1900,
+                      components.tm_mon + 1, components.tm_mday, components.tm_hour, components.tm_min,
                       components.tm_sec, micros);
         return buffer;
     }
@@ -93,31 +88,25 @@ class WinLogger final : public Logger {
         std::ostringstream stream;
         stream << std::this_thread::get_id();
         std::string id = stream.str();
-        if (id.size() > k_max_thread_id_size) {
-            id.resize(k_max_thread_id_size);
-        }
+        if (id.size() > k_max_thread_id_size) { id.resize(k_max_thread_id_size); }
         return id;
     }
 
     // Appends the printf-style message to entry, growing it as needed.
-    static void append_message(std::string &entry, const char *format,
-                               std::va_list arguments) {
+    static void append_message(std::string &entry, const char *format, std::va_list arguments) {
         std::va_list arguments_copy;
         va_copy(arguments_copy, arguments);
         const int needed = std::vsnprintf(nullptr, 0, format, arguments_copy);
         va_end(arguments_copy);
-        if (needed < 0) {
-            return;
-        }
+        if (needed < 0) { return; }
 
         const std::size_t offset = entry.size();
         entry.resize(offset + static_cast<std::size_t>(needed) + 1);
-        std::vsnprintf(entry.data() + offset, entry.size() - offset, format,
-                       arguments);
+        std::vsnprintf(entry.data() + offset, entry.size() - offset, format, arguments);
         entry.resize(offset + static_cast<std::size_t>(needed));
     }
 
     std::FILE *const fp_;
 };
 
-} // namespace anchordb
+} // namespace ANCHORDB_NAMESPACE

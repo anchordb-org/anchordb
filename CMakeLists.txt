@@ -106,9 +106,11 @@ target_sources(anchordb
         src/db/compaction_scan.cc
         src/env/env.cc
         src/env/env_default.h
+        src/file/file_meta.h
         src/file/filename.h
         src/file/filename.cc
-        src/file/sync_io.h
+        src/file/limiter.h
+        src/file/lock_table.h
         src/memtable/entry.h
         src/memtable/entry.cc
         src/memtable/skiplist.h
@@ -169,12 +171,18 @@ target_sources(anchordb
 if(WIN32)
     target_sources(anchordb
         PRIVATE
-            src/port/win/env_win.h
-            src/port/win/env_win.cc
-            src/port/win/io_win.h
-            src/port/win/io_win.cc
+            src/env/win.cc
+            src/env/win.h
+            src/file/win/random_access_reader.cc
+            src/file/win/random_access_reader.h
+            src/file/win/read_batcher.cc
+            src/file/win/read_batcher.h
+            src/file/win/sequential_reader.cc
+            src/file/win/sequential_reader.h
+            src/file/win/writer.cc
+            src/file/win/writer.h
             src/port/port_win.h
-            src/port/win/win_logger.h
+            src/util/win_logger.h
     )
 
     # Locate and link IOCP for the Windows I/O completion port engine layer
@@ -186,17 +194,14 @@ elseif(UNIX AND NOT APPLE)
         PRIVATE
             src/env/posix.cc
             src/env/posix.h
-            src/file/file_meta.h
-            src/file/limiter.h
-            src/file/lock_table.h
-            src/file/random_access_reader.cc
-            src/file/random_access_reader.h
-            src/file/read_batcher.cc
-            src/file/read_batcher.h
-            src/file/sequential_reader.cc
-            src/file/sequential_reader.h
-            src/file/writer.cc
-            src/file/writer.h
+            src/file/posix/random_access_reader.cc
+            src/file/posix/random_access_reader.h
+            src/file/posix/read_batcher.cc
+            src/file/posix/read_batcher.h
+            src/file/posix/sequential_reader.cc
+            src/file/posix/sequential_reader.h
+            src/file/posix/writer.cc
+            src/file/posix/writer.h
             src/port/port_posix.h
             src/util/posix_logger.h
     )

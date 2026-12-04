@@ -16,10 +16,10 @@
 #include "anchordb/status.h"
 #include "env/env_default.h"
 #include "env/posix.h"
-#include "file/random_access_reader.h"
-#include "file/read_batcher.h"
-#include "file/sequential_reader.h"
-#include "file/writer.h"
+#include "file/posix/random_access_reader.h"
+#include "file/posix/read_batcher.h"
+#include "file/posix/sequential_reader.h"
+#include "file/posix/writer.h"
 #include "util/posix_logger.h"
 #include <atomic>
 #include <chrono>

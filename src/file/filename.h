@@ -21,6 +21,17 @@
 
 namespace ANCHORDB_NAMESPACE {
 
+// Whether parse_filename() matches its suffixes case-insensitively.  Win32
+// filesystems are case-insensitive by default, so a directory listing may
+// report a different case than the one used to create the file; POSIX is
+// case-sensitive, where "000001-LOG.ADB" names a different file from
+// "000001-Log.adb" and must not be accepted.
+#if defined(_WIN32)
+inline constexpr bool kFilenameCaseInsensitive = true;
+#else
+inline constexpr bool kFilenameCaseInsensitive = false;
+#endif
+
 // Logical role of a file inside a database directory.  The role fixes the
 // file's suffix (or its whole name for singleton files) so a name is
 // self-describing and can be classified again during recovery.
@@ -39,8 +50,11 @@ enum class FileType : uint8_t {
 };
 
 // Builds "<dbname>/<number zero-padded to 6><suffix>".  `dbname` may be empty,
-// in which case no directory prefix is written.  `suffix` is appended verbatim,
-// so it should include the literal separator and extension, such as "-Log.adb".
+// in which case no directory prefix is written; a `dbname` already ending in a
+// separator is not given a second one.  Components are joined with '/', which
+// Win32 accepts as well, so a name generated on one platform is valid on the
+// other.  `suffix` is appended verbatim, so it should include the literal
+// separator and extension, such as "-Log.adb".
 std::string make_filename(std::string_view dbname, uint64_t number, std::string_view suffix);
 
 // Numbered file builders.
@@ -63,7 +77,10 @@ std::string infolog_filename(std::string_view dbname);
 std::string filename(std::string_view dbname, uint64_t number, FileType type);
 
 // Recovers the (number, type) encoded in a generated file name, ignoring any
-// leading directory.  Returns false if the name matches no known pattern.
+// leading directory.  Both '/' and '\' are accepted as separators regardless
+// of the host platform, and suffix matching follows the platform policy in
+// port/port_{win,posix}_filename.h (case-insensitive on Windows).  Returns
+// false if the name matches no known pattern.
 bool parse_filename(std::string_view filename, uint64_t *number, FileType *type);
 
 } // namespace ANCHORDB_NAMESPACE

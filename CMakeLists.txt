@@ -200,8 +200,10 @@ elseif(UNIX AND NOT APPLE)
             src/file/posix/read_batcher.h
             src/file/posix/sequential_reader.cc
             src/file/posix/sequential_reader.h
+            src/file/posix/sync_io.h
             src/file/posix/writer.cc
             src/file/posix/writer.h
+            src/file/posix/lock_table.h
             src/port/port_posix.h
             src/util/posix_logger.h
     )
@@ -350,6 +352,9 @@ add_executable(anchordb_tests
     tests/cache/clockpro_test.cc
     tests/cache/lru_test.cc
     tests/cache/sharded_cache_test.cc
+    tests/file/filename_test.cc
+    tests/file/limiter_test.cc
+    tests/file/lock_table_test.cc
 )
 
 target_link_libraries(anchordb_tests

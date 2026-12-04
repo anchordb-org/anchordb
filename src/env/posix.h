@@ -18,6 +18,7 @@
 #include "anchordb/status.h"
 #include "file/limiter.h"
 #include "file/lock_table.h"
+#include "file/posix/lock_table.h"
 #include "port/port.h" // IWYU pragma: keep
 #include "util/thread_pool.h"
 #include <bits/types/struct_timeval.h>
@@ -130,7 +131,7 @@ class PosixEnv : public Env {
     Status ring_status_;
 
     // File descriptor management
-    PosixLockTable locks_;
+    LockTable locks_;
     Limiter fd_limiter_;
 
     // io_uring infrastructure. If io_uring_queue_init() fails, the ring is

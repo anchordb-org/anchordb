@@ -25,7 +25,7 @@ class Limiter {
     explicit Limiter(int max_acquires) : allowed_(max_acquires) {}
 
     Limiter(const Limiter &) = delete;
-    Limiter operator=(const Limiter &) = delete;
+    Limiter &operator=(const Limiter &) = delete;
 
     // Returns true if a slot was acquired; caller must call release().
     bool acquire() noexcept {

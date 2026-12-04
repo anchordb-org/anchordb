@@ -14,48 +14,28 @@
 
 #pragma once
 
+// In-process duplicate-lock tracking shared by every platform's Env.
+//
+// An OS lock is owned by the file handle, so two lock_file() calls for the same
+// path inside one process can both succeed.  The table rejects the second one
+// before the OS lock is attempted.  Nothing here touches an OS lock, a handle,
+// or a file descriptor -- the OS half lives in file/posix/lock_table.h
+// (fcntl F_SETLK) and file/win/lock_table.h (LockFileEx).
+
 #include "anchordb/anchordb_namespace.h"
-#include "anchordb/env.h"
-#include <cstring>
-#include <fcntl.h>
 #include <mutex>
 #include <set>
 #include <string>
 
 namespace ANCHORDB_NAMESPACE {
 
-// Acquires or releases an exclusive file lock on |fd|.
-inline int lock_or_unlock(int fd, bool lock) {
-    errno = 0;
-    struct ::flock file_lock_info;
-    std::memset(&file_lock_info, 0, sizeof(file_lock_info));
-    file_lock_info.l_type = (lock ? F_WRLCK : F_UNLCK);
-    file_lock_info.l_whence = SEEK_SET;
-    file_lock_info.l_start = 0;
-    file_lock_info.l_len = 0;
-    return ::fcntl(fd, F_SETLK, &file_lock_info);
-}
-
-// A held POSIX advisory lock: the fd it was taken on and the locked file name.
-class PosixFileLock : public FileLock {
-  public:
-    PosixFileLock(int fd, std::string filename) : fd_(fd), filename_(std::move(filename)) {}
-
-    int fd() const { return fd_; }
-    const std::string &filename() const { return filename_; }
-
-  private:
-    const int fd_;
-    const std::string filename_;
-};
-
 // In-process set of locked files. Prevents double-locking. Thread-safe.
-class PosixLockTable {
+class LockTable {
   public:
+    // Returns true if `fname` was not already locked and is now recorded.
     bool insert(const std::string &fname) {
         std::lock_guard<std::mutex> lock(mu_);
-        bool succeeded = locked_files_.insert(fname).second;
-        return succeeded;
+        return locked_files_.insert(fname).second;
     }
 
     void remove(const std::string &fname) {

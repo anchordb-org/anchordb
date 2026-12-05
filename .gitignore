@@ -1,13 +1,11 @@
 build/
 .cache/
-
-# MacOS Cache
-.DS_Store
-
-readorder
-.kilo/
 .vscode/
 .zed/
+.DS_Store
+compile_commands.json
+
+readorder
 SUBSYSTEM_AUDIT.md
 IMPLEMENTATION_ROADMAP.md
 WORKINGS.md

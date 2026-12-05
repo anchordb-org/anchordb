@@ -6,6 +6,14 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+if(CMAKE_EXPORT_COMPILE_COMMANDS)
+    execute_process(
+        COMMAND ${CMAKE_COMMAND} -E create_symlink
+            "${CMAKE_BINARY_DIR}/compile_commands.json"
+            "${CMAKE_SOURCE_DIR}/compile_commands.json"
+    )
+endif()
+
 option(ANCHORDB_USE_IO_URING
     "Use io_uring for asynchronous I/O on Linux when liburing is available"
     ON)
@@ -211,7 +219,7 @@ elseif(UNIX AND NOT APPLE)
     # Locate and link liburing for the io_uring engine layer. io_uring is
     # optional: without liburing the environment still builds and runs using
     # the synchronous fallback paths.
-    if (ANCHORDB_USE_IO_URING)
+    if(ANCHORDB_USE_IO_URING)
         find_package(PkgConfig REQUIRED)
         pkg_check_modules(LIBURING liburing)
         if (LIBURING_FOUND)
@@ -262,10 +270,12 @@ if(ipo_supported)
     set_target_properties(anchordb PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
-include(CheckCXXSymbolExists)
-check_cxx_symbol_exists(fdatasync "unistd.h" HAS_FDATASYNC)
-check_cxx_symbol_exists(F_FULLFSYNC "fcntl.h" HAS_FULLFSYNC)
-check_cxx_symbol_exists(O_CLOEXEC "fcntl.h" HAS_O_CLOEXEC)
+if(UNIX)
+    include(CheckCXXSymbolExists)
+    check_cxx_symbol_exists(fdatasync "unistd.h" HAS_FDATASYNC)
+    check_cxx_symbol_exists(F_FULLFSYNC "fcntl.h" HAS_FULLFSYNC)
+    check_cxx_symbol_exists(O_CLOEXEC "fcntl.h" HAS_O_CLOEXEC)
+endif()
 
 if(HAS_FDATASYNC)
     target_compile_definitions(anchordb PRIVATE HAS_FDATASYNC=1)
@@ -317,12 +327,18 @@ endif()
 # tcmalloc (process-wide allocator)
 if(ANCHORDB_USE_TCMALLOC)
     find_package(PkgConfig REQUIRED)
-    pkg_check_modules(TCMALLOC libtcmalloc)
+    if(WIN32)
+        # gperftools on Windows/MinGW provides libtcmalloc_minimal
+        pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc_minimal)
+    else()
+        pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc)
+        if(NOT TCMALLOC_FOUND)
+            pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc_minimal)
+        endif()
+    endif()
+
     if(TCMALLOC_FOUND)
-        target_link_libraries(anchordb PUBLIC ${TCMALLOC_LIBRARIES})
-        target_include_directories(anchordb PUBLIC ${TCMALLOC_INCLUDE_DIRS})
-        # Lets code that trades CPU for allocation pick its strategy per
-        # configuration (interrogated in port/port.h).
+        target_link_libraries(anchordb PUBLIC PkgConfig::TCMALLOC)
         target_compile_definitions(anchordb PUBLIC ANCHORDB_HAS_TCMALLOC=1)
         message(STATUS "tcmalloc found! Linking it globally as the allocator.")
     else()
@@ -333,8 +349,6 @@ else()
     message(STATUS "ANCHORDB_USE_TCMALLOC=OFF: using the system allocator")
 endif()
 
-
-# Test Setup
 
 enable_testing()
 
@@ -370,4 +384,9 @@ target_include_directories(anchordb_tests
 )
 
 include(GoogleTest)
-gtest_discover_tests(anchordb_tests)
+if(CMAKE_CROSSCOMPILING)
+    gtest_discover_tests(anchordb_tests DISCOVERY_MODE PRE_TEST)
+else()
+    gtest_discover_tests(anchordb_tests)
+endif()
+

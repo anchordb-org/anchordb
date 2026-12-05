@@ -1,2 +1,14 @@
 CompileFlags:
-  CompilationDatabase: "build"
+  CompilationDatabase: "."
+---
+If:
+  PathMatch:
+    - src/env/win\.cc
+    - src/env/win\.h
+    - src/file/win/.*
+    - src/port/port_win\.h
+    - src/util/win_logger\.h
+CompileFlags:
+  Add:
+    - --target=x86_64-w64-windows-gnu
+    - -isystem/usr/x86_64-w64-mingw32/sys-root/mingw/include

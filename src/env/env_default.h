@@ -20,13 +20,11 @@ namespace ANCHORDB_NAMESPACE {
 
 class Env;
 
-namespace env_internal {
+namespace detail {
 
-// Creates the default Env for the current platform. This is defined exactly
-// once per platform (currently in env/posix.cc), keeping the platform-specific
-// class out of the public header and out of env.cc.
+// Creates the default Env for the current platform. This is defined exactly once per platform
 Env *create_default_env();
 
-} // namespace env_internal
+} // namespace detail
 
 } // namespace ANCHORDB_NAMESPACE

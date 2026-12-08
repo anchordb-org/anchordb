@@ -17,30 +17,44 @@
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
-#include "file/file_meta.h"
 #include "file/filename.h"
-#include "port/port.h" // IWYU pragma: keep
+#include "file/util.h"
 #include "util/aligned_buffer.h"
 #include <cstdint>
+#include <string>
+#include <windows.h>
 
 namespace ANCHORDB_NAMESPACE {
-// Buffered sequential write via synchronous pwrite(2). For MANIFEST files,
-// sync() also fsyncs the parent directory.
-class PosixWritableFileWriter final : public WritableFileWriter {
+
+namespace {
+
+inline Status truncate_handle(HANDLE handle, const std::string &filename, uint64_t size) {
+    LARGE_INTEGER target;
+    target.QuadPart = static_cast<LONGLONG>(size);
+    if (!::SetFilePointerEx(handle, target, nullptr, FILE_BEGIN)) { return win_error(filename, ::GetLastError()); }
+    if (!::SetEndOfFile(handle)) { return win_error(filename, ::GetLastError()); }
+    return Status::ok();
+}
+
+} // namespace
+
+// Buffered sequential writer. In direct/unbuffered I/O mode, writes are
+// sector-padded and trimmed back to the logical size.
+class WindowsWritableFile final : public WritableFile {
   public:
-    PosixWritableFileWriter(std::string filename, int fd, AlignedBuffer *buf = nullptr, bool direct_io = true,
-                            uint64_t initial_filesize = 0)
-        : filename_(std::move(filename)), fd_(fd), filesize_(initial_filesize), direct_io_(direct_io),
-          buf_offset_(initial_filesize), is_manifest_(is_manifest(filename_)), dirname_(dirname(filename_)) {
+    WindowsWritableFile(std::string filename, HANDLE handle, AlignedBuffer *buf = nullptr, bool direct_io = true,
+                        uint64_t initial_filesize = 0)
+        : filename_(std::move(filename)), is_manifest_(is_manifest(filename_)), dirname_(dirname(filename_)),
+          handle_(handle), filesize_(initial_filesize), direct_io_(direct_io), buf_offset_(initial_filesize) {
         if (buf != nullptr) {
             buf_ = std::move(*buf);
         } else {
-            buf_ = AlignedBuffer(kWritableFileBufSize, kDirectIOAlignment);
+            buf_ = AlignedBuffer(kWritableFileBufferSize, kDirectIoAlignment);
         }
     }
 
-    ~PosixWritableFileWriter() override {
-        if (fd_ >= 0) { close(); }
+    ~WindowsWritableFile() override {
+        if (handle_ != INVALID_HANDLE_VALUE && handle_ != nullptr) { close(); }
     }
 
     Status append(std::string_view data) override;
@@ -52,9 +66,7 @@ class PosixWritableFileWriter final : public WritableFileWriter {
     Status write_at_(const char *src, size_t len, uint64_t offset);
     Status flush_buffer();
     Status sync_dir_if_manifest();
-    Status sync_fd(int fd, const std::string &fd_path);
-
-    std::string dirname(const std::string &filename);
+    Status sync_handle(HANDLE handle, const std::string &path, bool allow_dir_access_denied = false);
 
     bool is_manifest(const std::string &filename) {
         uint64_t number = 0;
@@ -65,14 +77,11 @@ class PosixWritableFileWriter final : public WritableFileWriter {
     const std::string filename_;
     const bool is_manifest_;
     const std::string dirname_;
-    int fd_;
+    HANDLE handle_;
     uint64_t filesize_;
     const bool direct_io_;
-    // Aligned logical offset where buf_ begins. Under O_DIRECT this stays
-    // block-aligned so every physical write has an aligned offset; buf_ may
-    // hold a sub-block tail that has already been written (as padding) and is
-    // re-written, aligned, on the next flush.
     uint64_t buf_offset_;
     AlignedBuffer buf_;
 };
+
 } // namespace ANCHORDB_NAMESPACE

@@ -12,6 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "sequential_reader.h"
+#pragma once
 
-namespace ANCHORDB_NAMESPACE {}
+#include <cstddef>
+#include <malloc.h>
+#include <windows.h>
+
+inline int alloc_aligned(void **ptr, size_t size, size_t alignment) {
+    *ptr = _aligned_malloc(size, alignment);
+    return *ptr == nullptr; // Returns 0 on success, 1 on failure
+}
+inline void free_aligned(void *ptr) { _aligned_free(ptr); }
+
+#ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+    #define NOMINMAX
+#endif
+
+#ifndef HAS_IOCP
+    #define HAS_IOCP 0
+#endif

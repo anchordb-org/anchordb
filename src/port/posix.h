@@ -16,16 +16,17 @@
 
 #include <cstddef>
 #include <cstdlib>
+#include <fcntl.h>
 inline int alloc_aligned(void **ptr, size_t size, size_t alignment) {
     // posix_memalign returns 0 on success, or an error code on failure
     int result = ::posix_memalign(ptr, alignment, size);
 
     if (result != 0) {
-        *ptr = nullptr; // Ensure ptr is null if allocation fails
-        return 1;       // Return 1 to match Windows failure behavior
+        *ptr = nullptr;
+        return 1; // return 1 to match windows failure
     }
 
-    return 0; // Return 0 to match Windows success behavior
+    return 0; // return 0 to match windows success
 }
 inline void free_aligned(void *ptr) { std::free(ptr); }
 
@@ -33,15 +34,24 @@ inline void free_aligned(void *ptr) { std::free(ptr); }
     #define HAS_IO_URING 0
 #endif
 
-#if HAS_IO_URING
-    #include <liburing.h>
-#else
-struct io_uring;
+#ifndef HAS_DISPATCH_IO
+    #define HAS_DISPATCH_IO 0
 #endif
 
-// Common flags defined for all posix open operations
-#if defined(HAS_O_CLOEXEC)
+#ifndef HAS_FDATASYNC
+    #define HAS_FDATASYNC 0
+#endif
+
+#ifndef HAS_FULLFSYNC
+    #define HAVE_FULLFSYNC 0
+#endif
+
+#ifndef HAS_O_CLOEXEC
+    #define HAS_O_CLOEXEC 0
+#endif
+
+#ifdef HAS_O_CLOEXEC
 constexpr const int kOpenBaseFlags = O_CLOEXEC;
 #else
 constexpr const int kOpenBaseFlags = 0;
-#endif // defined(HAVE_O_CLOEXEC)
+#endif

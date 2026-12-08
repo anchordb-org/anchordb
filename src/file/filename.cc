@@ -91,6 +91,19 @@ bool consume_decimal_number(std::string_view *input, uint64_t *number) {
 
 } // namespace
 
+std::string dirname(std::string_view path) {
+    // Walk back over the final component to the separator that precedes it.
+    size_t separator = path.size();
+    while (separator > 0 && !is_separator(path[separator - 1])) { --separator; }
+    if (separator == 0) { return std::string("."); }
+
+    // Drop the separator itself, but keep it when it is the root ("/x",
+    // "C:\\x") so the result still names a directory that can be opened.
+    size_t end = separator - 1;
+    if (end == 0 || path[end - 1] == ':') { ++end; }
+    return std::string(path.substr(0, end));
+}
+
 std::string make_filename(std::string_view dbname, uint64_t number, std::string_view suffix) {
     char buf[32];
     const int len = std::snprintf(buf, sizeof(buf), "%06llu", static_cast<unsigned long long>(number));

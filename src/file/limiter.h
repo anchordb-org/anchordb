@@ -18,6 +18,7 @@
 #include <atomic>
 
 namespace ANCHORDB_NAMESPACE {
+
 // Concurrency limiter bounding the number of open file descriptors.
 // Thread-safe.
 class Limiter {
@@ -44,4 +45,5 @@ class Limiter {
     // Positive = free slots; non-positive = number of waiters.
     std::atomic<int> allowed_;
 };
+
 } // namespace ANCHORDB_NAMESPACE

@@ -15,12 +15,8 @@
 #pragma once
 
 // Native thread primitives used by ThreadPool.
-//
-// std::thread reports creation failure by throwing std::system_error and has
-// no non-throwing variant. In an exception-free build that means a failed
-// creation calls std::terminate, and a partially constructed pool cannot clean
-// up the threads it already started. These wrappers report failure through a
-// return value instead, so the pool can degrade gracefully.
+// std::thread throws error upon failure which causes to partial thread pool creation
+// this wrapper returns the error so that caller can gracefully degrade.
 
 #if defined(_WIN32)
     #include <process.h>
@@ -31,30 +27,39 @@
 
 #if defined(_WIN32)
 
-using NativeThreadHandle = HANDLE;
-using NativeThreadEntry = unsigned(__stdcall *)(void *);
+using ThreadHandle = HANDLE;
+using ThreadEntry = unsigned(__stdcall *)(void *);
 
-inline bool thread_create(NativeThreadHandle &handle, NativeThreadEntry entry, void *arg) {
+inline bool thread_create(ThreadHandle &handle, ThreadEntry entry, void *arg) {
     handle = reinterpret_cast<HANDLE>(::_beginthreadex(nullptr, 0, entry, arg, 0, nullptr));
-    return handle != nullptr;
+    if (handle == nullptr) { return false; }
+    return true;
 }
 
-inline void thread_join(NativeThreadHandle handle) {
+inline void thread_join(ThreadHandle &handle) {
     if (handle != nullptr) {
         ::WaitForSingleObject(handle, INFINITE);
         ::CloseHandle(handle);
+        handle = nullptr;
     }
 }
 
 #else
 
-using NativeThreadHandle = pthread_t;
-using NativeThreadEntry = void *(*)(void *);
+using ThreadHandle = pthread_t;
+using ThreadEntry = void *(*)(void *);
 
-inline bool thread_create(NativeThreadHandle &handle, NativeThreadEntry entry, void *arg) {
-    return ::pthread_create(&handle, nullptr, entry, arg) == 0;
+inline bool thread_create(ThreadHandle &handle, ThreadEntry entry, void *arg) {
+    if (::pthread_create(&handle, nullptr, entry, arg) != 0) {
+        handle = {};
+        return false;
+    }
+    return true;
 }
 
-inline void thread_join(NativeThreadHandle handle) { ::pthread_join(handle, nullptr); }
+inline void thread_join(ThreadHandle &handle) {
+    ::pthread_join(handle, nullptr);
+    handle = {};
+}
 
 #endif

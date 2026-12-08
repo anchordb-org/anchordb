@@ -16,7 +16,7 @@
 
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
-#include "file/file_meta.h"
+#include "file/util.h"
 #include "port/port.h" // IWYU pragma: keep
 #include "util/aligned_buffer.h"
 #include <cstddef>
@@ -24,28 +24,21 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Sequential reader backed by synchronous read(2)/pread(2).  Not thread-safe.
-//
-// With O_DIRECT, a request whose offset and destination are block-aligned and
-// that spans at least one buffer is read straight into the caller's memory;
-// every other request falls back through the aligned bounce buffer `buf`.  When
-// `buf` is supplied it is used as that bounce buffer, otherwise one is
-// allocated on demand.
-class PosixSequentialFileReader final : public SequentialFileReader {
+// Sequential reader over fd. Uses *buf when given; otherwise allocates one only
+// in direct-I/O mode.
+class PosixSeqFile final : public SeqFile {
   public:
-    PosixSequentialFileReader(std::string filename, int fd, AlignedBuffer *buf = nullptr, size_t buffer_size = 0,
-                              bool direct_io = false)
+    PosixSeqFile(std::string filename, int fd, AlignedBuffer *buf = nullptr, bool direct_io = false)
         : fd_(fd), filename_(std::move(filename)), offset_(0), direct_io_(direct_io), buf_file_offset_(0),
           buf_bytes_valid_(0) {
         if (buf != nullptr) {
             buf_ = std::move(*buf);
         } else if (direct_io_) {
-            size_t buf_size = (buffer_size != 0) ? buffer_size : kSeqFileReaderBufSize;
-            buf_ = AlignedBuffer(buf_size, kDirectIOAlignment);
+            buf_ = AlignedBuffer(kSeqFileBufferSize, kDirectIoAlignment);
         }
     }
 
-    ~PosixSequentialFileReader() override {
+    ~PosixSeqFile() override {
         if (fd_ >= 0) { ::close(fd_); }
     }
 
@@ -53,15 +46,11 @@ class PosixSequentialFileReader final : public SequentialFileReader {
     Status skip(uint64_t n) override;
 
   private:
-    // Reads one block-aligned window into buf_ that covers offset_.  On return
-    // buf_bytes_valid_ is 0 at end of file, and unchanged on error.
+    // Fills buf_ with the block-aligned window containing offset_.
     Status refill_buffer_();
 
-    // Tells the kernel the file is read sequentially (grows its readahead
-    // window); done once, only for the buffered path.
+    // Buffered-path hints; the O_DIRECT path bypasses the page cache.
     void advise_sequential_();
-    // Asks the kernel to start reading the window that follows offset_; only
-    // meaningful for the buffered path, since O_DIRECT bypasses the page cache.
     void prefetch_();
 
     const int fd_;
@@ -74,4 +63,5 @@ class PosixSequentialFileReader final : public SequentialFileReader {
     size_t buf_bytes_valid_;
     bool advised_ = false;
 };
+
 } // namespace ANCHORDB_NAMESPACE

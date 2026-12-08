@@ -10,5 +10,5 @@ If:
     - src/util/win_logger\.h
 CompileFlags:
   Add:
-    - --target=x86_64-w64-windows-gnu
-    - -isystem/usr/x86_64-w64-mingw32/sys-root/mingw/include
+    - --target=x86_64-w64-mingw32
+    - --sysroot=/usr/x86_64-w64-mingw32/sys-root/mingw

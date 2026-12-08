@@ -10,9 +10,3 @@ SUBSYSTEM_AUDIT.md
 IMPLEMENTATION_ROADMAP.md
 WORKINGS.md
 Testing/
-
-# just to ignore these file for now. once we finish our stable env layout then we will write windows variant
-src/file/win/io_win.h
-src/file/win/io_win.cc
-src/env/win.h
-src/env/win.cc

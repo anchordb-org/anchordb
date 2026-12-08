@@ -14,14 +14,6 @@
 
 #pragma once
 
-// POSIX advisory file locking for file/lock_table.h.
-//
-// F_SETLK takes an exclusive write lock on the whole file.  It is the
-// non-blocking form: if another process holds the lock, fcntl reports EAGAIN
-// and lock_or_unlock returns -1, so a second opener fails fast instead of
-// hanging.  The lock is released implicitly when the fd closes, but Env still
-// unlocks explicitly so a failed unlock is visible to the caller.
-
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include <cerrno>
@@ -32,8 +24,7 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Acquires or releases an exclusive lock on |fd|.  Returns 0 on success and -1
-// on failure, leaving errno set.
+// Locks or unlocks the whole file. Returns 0, or -1 with errno set.
 inline int lock_or_unlock(int fd, bool lock) {
     errno = 0;
     struct ::flock file_lock_info;
@@ -45,8 +36,8 @@ inline int lock_or_unlock(int fd, bool lock) {
     return ::fcntl(fd, F_SETLK, &file_lock_info);
 }
 
-// A held POSIX advisory lock: the fd it was taken on and the locked file name.
-// `filename` lets unlock_file() drop the matching LockTable entry.
+// The fd and filename of a held advisory lock; unlock_file() uses the filename
+// to drop the matching LockTable entry.
 class PosixFileLock : public FileLock {
   public:
     PosixFileLock(int fd, std::string filename) : fd_(fd), filename_(std::move(filename)) {}

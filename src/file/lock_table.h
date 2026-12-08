@@ -14,14 +14,6 @@
 
 #pragma once
 
-// In-process duplicate-lock tracking shared by every platform's Env.
-//
-// An OS lock is owned by the file handle, so two lock_file() calls for the same
-// path inside one process can both succeed.  The table rejects the second one
-// before the OS lock is attempted.  Nothing here touches an OS lock, a handle,
-// or a file descriptor -- the OS half lives in file/posix/lock_table.h
-// (fcntl F_SETLK) and file/win/lock_table.h (LockFileEx).
-
 #include "anchordb/anchordb_namespace.h"
 #include <mutex>
 #include <set>

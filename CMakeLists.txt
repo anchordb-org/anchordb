@@ -14,15 +14,25 @@ if(CMAKE_EXPORT_COMPILE_COMMANDS)
     )
 endif()
 
-option(ANCHORDB_USE_IO_URING
-    "Use io_uring for asynchronous I/O on Linux when liburing is available"
+option(USE_ASYNC_IO
+    "Use async I/O if available. fall back to platform specific sync I/O"
     ON)
-option(ANCHORDB_DIRECT_IO_DEFAULT
-    "Open files with O_DIRECT by default in the POSIX environment"
+
+option(USE_TCMALLOC
+    "Link tcmalloc process-wide on Linux so global new/delete route through it"
     ON)
-option(ANCHORDB_USE_TCMALLOC
-    "Link tcmalloc process-wide so global new/delete route through it"
+
+option(USE_MIMALLOC
+    "Link mimalloc process-wide on Windows and macOS so global new/delete route through it"
     ON)
+
+if(CMAKE_CROSSCOMPILING)
+    set(_default_build_tests OFF)
+else()
+    set(_default_build_tests ON)
+endif()
+
+option(BUILD_TESTS "Build unit tests (requires GTest)" ${_default_build_tests})
 
 
 add_library(anchordb STATIC)
@@ -114,7 +124,7 @@ target_sources(anchordb
         src/db/compaction_scan.cc
         src/env/env.cc
         src/env/env_default.h
-        src/file/file_meta.h
+        src/file/util.h
         src/file/filename.h
         src/file/filename.cc
         src/file/limiter.h
@@ -125,8 +135,8 @@ target_sources(anchordb
         src/memtable/table.h
         src/memtable/table.cc
         src/port/port.h
-        src/port/port_thread.h
-        src/port/port_stdcxx.h
+        src/port/thread.h
+        src/port/stdcxx.h
         src/sstable/data_block.h
         src/sstable/data_block.cc
         src/sstable/block_cache.h
@@ -159,6 +169,7 @@ target_sources(anchordb
         src/util/crc32.cc
         src/util/hash.h
         src/util/hash.cc
+        src/util/iter.h
         src/util/random.h
         src/util/status.cc
         src/util/thread_pool.h
@@ -171,74 +182,75 @@ target_sources(anchordb
         src/util/filter/filter.cc
 )
 
-# Currently these implementations are stale and commented out.
-# they don't align with current changes.
-# windows specific port will come sooner once the core public API stables
-# and internals get a stable architecture.
-# till then these can be moved or removed without any concern
 if(WIN32)
     target_sources(anchordb
         PRIVATE
             src/env/win.cc
             src/env/win.h
-            src/file/win/random_access_reader.cc
-            src/file/win/random_access_reader.h
-            src/file/win/read_batcher.cc
-            src/file/win/read_batcher.h
-            src/file/win/sequential_reader.cc
-            src/file/win/sequential_reader.h
-            src/file/win/writer.cc
-            src/file/win/writer.h
-            src/port/port_win.h
+            src/file/win/batch_reader.cc
+            src/file/win/batch_reader.h
+            src/file/win/io.h
+            src/file/win/lock_table.h
+            src/file/win/rand_file.cc
+            src/file/win/rand_file.h
+            src/file/win/seq_file.cc
+            src/file/win/seq_file.h
+            src/file/win/writable_file.cc
+            src/file/win/writable_file.h
+            src/port/win.h
             src/util/win_logger.h
     )
 
-    # Locate and link IOCP for the Windows I/O completion port engine layer
-    # IOCP is part of the Windows SDK, no separate package needed.
-    # Kernel32.lib provides the IOCP functions (CreateIoCompletionPort, etc.)
-    target_link_libraries(anchordb PRIVATE kernel32)
-elseif(UNIX AND NOT APPLE)
+    if(USE_ASYNC_IO)
+        target_link_libraries(anchordb PRIVATE kernel32)
+        target_compile_definitions(anchordb PRIVATE HAS_IOCP=1)
+    else()
+        message(STATUS "USE_ASYNC_IO=OFF: building with sync I/O.")
+    endif()
+
+elseif(UNIX)
     target_sources(anchordb
         PRIVATE
             src/env/posix.cc
             src/env/posix.h
-            src/file/posix/random_access_reader.cc
-            src/file/posix/random_access_reader.h
-            src/file/posix/read_batcher.cc
-            src/file/posix/read_batcher.h
-            src/file/posix/sequential_reader.cc
-            src/file/posix/sequential_reader.h
-            src/file/posix/sync_io.h
-            src/file/posix/writer.cc
-            src/file/posix/writer.h
+            src/file/posix/rand_file.cc
+            src/file/posix/rand_file.h
+            src/file/posix/batch_reader.cc
+            src/file/posix/batch_reader.h
+            src/file/posix/seq_file.cc
+            src/file/posix/seq_file.h
+            src/file/posix/io.h
+            src/file/posix/writable_file.cc
+            src/file/posix/writable_file.h
             src/file/posix/lock_table.h
-            src/port/port_posix.h
+            src/port/posix.h
             src/util/posix_logger.h
     )
 
-    # Locate and link liburing for the io_uring engine layer. io_uring is
-    # optional: without liburing the environment still builds and runs using
-    # the synchronous fallback paths.
-    if(ANCHORDB_USE_IO_URING)
-        find_package(PkgConfig REQUIRED)
-        pkg_check_modules(LIBURING liburing)
-        if (LIBURING_FOUND)
-            target_include_directories(anchordb PRIVATE ${LIBURING_INCLUDE_DIRS})
-            target_link_libraries(anchordb PRIVATE ${LIBURING_LIBRARIES})
-            target_compile_definitions(anchordb PRIVATE HAS_IO_URING=1)
+    target_compile_definitions(anchordb PRIVATE HAS_IO_URING=0)
+
+    if(USE_ASYNC_IO)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            find_package(PkgConfig QUIET)
+            if(PkgConfig_FOUND)
+                pkg_check_modules(LIBURING liburing)
+            endif()
+
+            if(LIBURING_FOUND)
+                target_include_directories(anchordb PRIVATE ${LIBURING_INCLUDE_DIRS})
+                target_link_libraries(anchordb PRIVATE ${LIBURING_LIBRARIES})
+                target_compile_definitions(anchordb PRIVATE HAS_IO_URING=1)
+            else()
+                message(WARNING
+                    "liburing not found; Building Linux without io_uring support.")
+            endif()
         else()
-            message(WARNING
-                "liburing not found; building without io_uring support "
-                "(synchronous I/O only)")
-            target_compile_definitions(anchordb PRIVATE HAS_IO_URING=0)
+            message(STATUS
+                "Async I/O on ${CMAKE_SYSTEM_NAME}: no backend configured, falling back to sync I/O.")
         endif()
     else()
-        message(STATUS "ANCHORDB_USE_IO_URING=OFF: synchronous I/O only")
-        target_compile_definitions(anchordb PRIVATE HAS_IO_URING=0)
+        message(STATUS "USE_ASYNC_IO=OFF: building with sync I/O.")
     endif()
-
-    target_compile_definitions(anchordb
-        PRIVATE ANCHORDB_DIRECT_IO_DEFAULT=$<BOOL:${ANCHORDB_DIRECT_IO_DEFAULT}>)
 endif()
 
 target_include_directories(anchordb
@@ -266,7 +278,6 @@ endif()
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
 if(ipo_supported)
-    # Enables Link-Time Optimization for maximum cross-translation-unit inlining
     set_target_properties(anchordb PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
 endif()
 
@@ -291,9 +302,9 @@ find_package(zstd CONFIG)
 if(zstd_FOUND)
     target_link_libraries(anchordb PRIVATE zstd::libzstd)
     target_compile_definitions(anchordb PRIVATE HAS_ZSTD=1)
-    message(STATUS "Zstd found! Enabling Zstd block compression.")
+    message(STATUS "Zstd found; Enabling Zstd block compression.")
 else()
-    message(STATUS "Zstd NOT found. Disabling Zstd support.")
+    message(STATUS "Zstd not found; Disabling Zstd support.")
 endif()
 
 
@@ -301,92 +312,123 @@ find_package(Snappy CONFIG)
 if(Snappy_FOUND)
     target_link_libraries(anchordb PRIVATE Snappy::snappy)
     target_compile_definitions(anchordb PRIVATE HAS_SNAPPY=1)
-    message(STATUS "Snappy found! Enabling Snappy block compression.")
+    message(STATUS "Snappy found; Enabling Snappy block compression.")
 else()
-    message(STATUS "Snappy NOT found. Disabling Snappy support.")
+    message(STATUS "Snappy not found; Disabling Snappy support.")
 endif()
 
 find_package(lz4 CONFIG)
 if(lz4_FOUND)
     target_link_libraries(anchordb PRIVATE lz4::lz4)
     target_compile_definitions(anchordb PRIVATE HAS_LZ4=1)
-    message(STATUS "lz4 found! Enabling lz4 block compression.")
+    message(STATUS "lz4 found; Enabling lz4 block compression.")
 else()
-    message(STATUS "lz4 NOT found. Disabling lz4 support.")
+    message(STATUS "lz4 not found; Disabling lz4 support.")
 endif()
 
 find_package(ZLIB)
 if(ZLIB_FOUND)
     target_link_libraries(anchordb PRIVATE ZLIB::ZLIB)
     target_compile_definitions(anchordb PRIVATE HAS_ZLIB=1)
-    message(STATUS "ZLIB found! Enabling ZLIB block compression.")
+    message(STATUS "ZLIB found; Enabling ZLIB block compression.")
 else()
-    message(STATUS "ZLIB NOT found. Disabling ZLIB support.")
+    message(STATUS "ZLIB not found; Disabling ZLIB support.")
 endif()
 
-# tcmalloc (process-wide allocator)
-if(ANCHORDB_USE_TCMALLOC)
-    find_package(PkgConfig REQUIRED)
-    if(WIN32)
-        # gperftools on Windows/MinGW provides libtcmalloc_minimal
-        pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc_minimal)
-    else()
-        pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc)
-        if(NOT TCMALLOC_FOUND)
-            pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc_minimal)
+# Process-wide allocator: tcmalloc on Linux, mimalloc on Windows and macOS
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    if(USE_TCMALLOC)
+        find_package(PkgConfig QUIET)
+        if(PkgConfig_FOUND)
+            pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc)
+            if(NOT TCMALLOC_FOUND)
+                pkg_check_modules(TCMALLOC IMPORTED_TARGET libtcmalloc_minimal)
+            endif()
         endif()
-    endif()
 
-    if(TCMALLOC_FOUND)
-        target_link_libraries(anchordb PUBLIC PkgConfig::TCMALLOC)
-        target_compile_definitions(anchordb PUBLIC ANCHORDB_HAS_TCMALLOC=1)
-        message(STATUS "tcmalloc found! Linking it globally as the allocator.")
+        if(TCMALLOC_FOUND)
+            target_link_libraries(anchordb PUBLIC PkgConfig::TCMALLOC)
+            target_compile_definitions(anchordb PUBLIC HAS_TCMALLOC=1)
+            message(STATUS "tcmalloc found; Linking it globally as the allocator on Linux.")
+        else()
+            message(WARNING
+                "tcmalloc not found; Falling back to the system allocator on Linux.")
+        endif()
     else()
-        message(WARNING
-            "tcmalloc not found; falling back to the system allocator.")
+        message(STATUS "USE_TCMALLOC=OFF: using the system allocator on Linux.")
+    endif()
+elseif(WIN32 OR APPLE)
+    if(USE_MIMALLOC)
+        find_package(mimalloc CONFIG QUIET)
+        if(mimalloc_FOUND)
+            if(TARGET mimalloc-static)
+                target_link_libraries(anchordb PUBLIC mimalloc-static)
+            elseif(TARGET mimalloc)
+                target_link_libraries(anchordb PUBLIC mimalloc)
+            endif()
+            target_compile_definitions(anchordb PUBLIC HAS_MIMALLOC=1)
+            message(STATUS "mimalloc found; Linking it globally as the allocator on ${CMAKE_SYSTEM_NAME}.")
+        else()
+            find_package(PkgConfig QUIET)
+            if(PkgConfig_FOUND)
+                pkg_check_modules(MIMALLOC IMPORTED_TARGET mimalloc)
+            endif()
+
+            if(MIMALLOC_FOUND)
+                target_link_libraries(anchordb PUBLIC PkgConfig::MIMALLOC)
+                target_compile_definitions(anchordb PUBLIC HAS_MIMALLOC=1)
+                message(STATUS "mimalloc found via PkgConfig; Linking it globally on ${CMAKE_SYSTEM_NAME}.")
+            else()
+                message(WARNING
+                    "mimalloc not found; Falling back to the system allocator on ${CMAKE_SYSTEM_NAME}.")
+            endif()
+        endif()
+    else()
+        message(STATUS "USE_MIMALLOC=OFF: using the system allocator on ${CMAKE_SYSTEM_NAME}.")
+    endif()
+endif()
+
+if(BUILD_TESTS)
+    enable_testing()
+
+    find_package(GTest CONFIG REQUIRED)
+
+    add_executable(anchordb_tests
+        tests/test_main.cc
+        tests/cache/detail/linear_map_test.cc
+        tests/cache/detail/list_test.cc
+        tests/cache/detail/ring_test.cc
+        tests/cache/detail/robinhood_map_test.cc
+        tests/cache/detail/swiss_map_test.cc
+        tests/cache/arc_test.cc
+        tests/cache/lirs_test.cc
+        tests/cache/clockpro_test.cc
+        tests/cache/lru_test.cc
+        tests/cache/sharded_cache_test.cc
+        tests/file/filename_test.cc
+        tests/file/limiter_test.cc
+        tests/file/lock_table_test.cc
+        tests/util/aligned_buffer_test.cc
+    )
+
+    target_link_libraries(anchordb_tests
+        PRIVATE
+            anchordb
+            GTest::gtest_main
+    )
+
+    target_include_directories(anchordb_tests
+        PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+            ${CMAKE_CURRENT_SOURCE_DIR}/tests
+    )
+
+    include(GoogleTest)
+    if(CMAKE_CROSSCOMPILING)
+        gtest_discover_tests(anchordb_tests DISCOVERY_MODE PRE_TEST)
+    else()
+        gtest_discover_tests(anchordb_tests)
     endif()
 else()
-    message(STATUS "ANCHORDB_USE_TCMALLOC=OFF: using the system allocator")
+    message(STATUS "ANCHORDB_BUILD_TESTS=OFF: skipping test targets and GTest.")
 endif()
-
-
-enable_testing()
-
-find_package(GTest CONFIG REQUIRED)
-
-add_executable(anchordb_tests
-    tests/test_main.cc
-    tests/cache/detail/linear_map_test.cc
-    tests/cache/detail/list_test.cc
-    tests/cache/detail/ring_test.cc
-    tests/cache/detail/robinhood_map_test.cc
-    tests/cache/detail/swiss_map_test.cc
-    tests/cache/arc_test.cc
-    tests/cache/lirs_test.cc
-    tests/cache/clockpro_test.cc
-    tests/cache/lru_test.cc
-    tests/cache/sharded_cache_test.cc
-    tests/file/filename_test.cc
-    tests/file/limiter_test.cc
-    tests/file/lock_table_test.cc
-)
-
-target_link_libraries(anchordb_tests
-    PRIVATE
-        anchordb
-        GTest::gtest_main
-)
-
-target_include_directories(anchordb_tests
-    PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/src
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests
-)
-
-include(GoogleTest)
-if(CMAKE_CROSSCOMPILING)
-    gtest_discover_tests(anchordb_tests DISCOVERY_MODE PRE_TEST)
-else()
-    gtest_discover_tests(anchordb_tests)
-endif()
-

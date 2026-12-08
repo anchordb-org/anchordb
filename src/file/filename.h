@@ -21,11 +21,9 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Whether parse_filename() matches its suffixes case-insensitively.  Win32
-// filesystems are case-insensitive by default, so a directory listing may
-// report a different case than the one used to create the file; POSIX is
-// case-sensitive, where "000001-LOG.ADB" names a different file from
-// "000001-Log.adb" and must not be accepted.
+// Whether parse_filename() matches suffixes case-insensitively.  Win32 is
+// case-insensitive; POSIX is case-sensitive, where "000001-LOG.ADB" and
+// "000001-Log.adb" are different files.
 #if defined(_WIN32)
 inline constexpr bool kFilenameCaseInsensitive = true;
 #else
@@ -49,12 +47,11 @@ enum class FileType : uint8_t {
     kTableFilterFile,  // <db>/<number>-Filter.adb  SSTable key filter
 };
 
-// Builds "<dbname>/<number zero-padded to 6><suffix>".  `dbname` may be empty,
-// in which case no directory prefix is written; a `dbname` already ending in a
-// separator is not given a second one.  Components are joined with '/', which
-// Win32 accepts as well, so a name generated on one platform is valid on the
-// other.  `suffix` is appended verbatim, so it should include the literal
-// separator and extension, such as "-Log.adb".
+// Builds "<dbname>/<number zero-padded to 6><suffix>".  An empty `dbname`
+// writes no directory prefix, and a `dbname` already ending in a separator gets
+// no second one.  Components are joined with '/', which Win32 accepts too.
+// `suffix` is appended verbatim and should include its literal separator and
+// extension, such as "-Log.adb".
 std::string make_filename(std::string_view dbname, uint64_t number, std::string_view suffix);
 
 // Numbered file builders.
@@ -77,10 +74,15 @@ std::string infolog_filename(std::string_view dbname);
 std::string filename(std::string_view dbname, uint64_t number, FileType type);
 
 // Recovers the (number, type) encoded in a generated file name, ignoring any
-// leading directory.  Both '/' and '\' are accepted as separators regardless
-// of the host platform, and suffix matching follows the platform policy in
-// port/port_{win,posix}_filename.h (case-insensitive on Windows).  Returns
-// false if the name matches no known pattern.
+// leading directory.  Accepts '/' and '\' as separators on all platforms.
+// Suffix matching is case-insensitive on Windows, case-sensitive elsewhere.
+// Returns false if the name matches no known pattern.
 bool parse_filename(std::string_view filename, uint64_t *number, FileType *type);
+
+// Returns the directory part of `path`, dropping the final component.  Both
+// '/' and '\' count as separators.  If there is no separator, returns ".".
+// Root separators are kept: "/x" yields "/" and "C:\\x" yields "C:\\".
+// Trailing separators are kept too, so "db//Log" yields "db/".
+std::string dirname(std::string_view path);
 
 } // namespace ANCHORDB_NAMESPACE

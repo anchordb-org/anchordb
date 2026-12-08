@@ -12,17 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "env/posix.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
 #include "env/env_default.h"
-#include "env/posix.h"
-#include "file/posix/random_access_reader.h"
-#include "file/posix/read_batcher.h"
-#include "file/posix/sequential_reader.h"
-#include "file/posix/writer.h"
+#include "file/lock_table.h"
+#include "file/posix/batch_reader.h"
+#include "file/posix/lock_table.h"
+#include "file/posix/rand_file.h"
+#include "file/posix/seq_file.h"
+#include "file/posix/writable_file.h"
+#include "file/util.h"
 #include "util/posix_logger.h"
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,10 +48,6 @@ std::atomic<uint64_t> g_next_env_id{1};
 uint64_t next_env_id() { return g_next_env_id.fetch_add(1, std::memory_order_relaxed); }
 
 #if HAS_IO_URING
-// A thread-local io_uring ring owned by the thread that created it. Keying by
-// env id prevents registries from different PosixEnv instances (or a later
-// instance reusing the same address) from colliding, and the ring is freed
-// when the owning thread exits rather than by the environment.
 struct TlsRingEntry {
     uint64_t env_id;
     std::unique_ptr<struct io_uring> ring;
@@ -56,20 +56,18 @@ struct TlsRingEntry {
 
 } // namespace
 
-namespace env_internal {
+namespace detail {
 
 Env *create_default_env() { return new PosixEnv(); }
 
-} // namespace env_internal
+} // namespace detail
 
-PosixEnv::PosixEnv() : PosixEnv(1024, 256, ANCHORDB_DIRECT_IO_DEFAULT != 0) {}
+PosixEnv::PosixEnv() : PosixEnv(1024, 256, false, kDirectIoAlignment) {}
 
-PosixEnv::PosixEnv(int max_open_files, uint32_t ring_entries, bool direct_io)
-    : direct_io_(direct_io), ring_entries_(ring_entries), env_id_(next_env_id()), fd_limiter_(max_open_files) {
-    // Failure is not fatal: get_thread_local_ring() reports nullptr and the
-    // I/O paths fall back to synchronous pread/pwrite. Construction must not
-    // throw; the outcome is reported through ring_status().
-#if HAS_IO_URING
+PosixEnv::PosixEnv(int max_open_files, uint32_t ring_entries, bool direct_io, size_t io_alignment)
+    : direct_io_(direct_io), io_alignment_(io_alignment), ring_entries_(ring_entries), env_id_(next_env_id()),
+      fd_limiter_(max_open_files) {
+#if defined(__linux__) && HAS_IO_URING
     default_ring_ = new struct io_uring();
     int ret = io_uring_queue_init(ring_entries, default_ring_, 0);
     if (ret < 0) {
@@ -87,23 +85,18 @@ PosixEnv::PosixEnv(int max_open_files, uint32_t ring_entries, bool direct_io)
 #endif
 }
 
-Status PosixEnv::create(int max_open_files, uint32_t ring_entries, bool direct_io, PosixEnv **result) {
+Status PosixEnv::create(int max_open_files, uint32_t ring_entries, bool direct_io, size_t io_alignment,
+                        PosixEnv **result) {
     if (result == nullptr) { return Status::invalid_argument("PosixEnv::create: result is null"); }
-    PosixEnv *env = new PosixEnv(max_open_files, ring_entries, direct_io);
+    PosixEnv *env = new PosixEnv(max_open_files, ring_entries, direct_io, io_alignment);
     *result = env;
     return env->ring_status();
 }
 
 PosixEnv::~PosixEnv() {
-    // Drain the background pool before tearing down the io_uring rings. The
-    // pool's destructor rejects new work, finishes what is already queued,
-    // and joins its workers, so no scheduled task can touch a ring after this
-    // point. Each worker's thread-local ring is freed when that worker exits
-    // during the join.
     pool.shutdown();
 
-#if HAS_IO_URING
-    // Destroy the shared default ring, but only if it was initialized.
+#if defined(__linux__) && HAS_IO_URING
     if (default_ring_valid_ && default_ring_ != nullptr) { io_uring_queue_exit(default_ring_); }
     delete default_ring_;
     default_ring_ = nullptr;
@@ -111,7 +104,7 @@ PosixEnv::~PosixEnv() {
 }
 
 struct io_uring *PosixEnv::get_thread_local_ring() {
-#if !HAS_IO_URING
+#if !defined(__linux__) && !HAS_IO_URING
     return nullptr;
 #else
     thread_local std::vector<TlsRingEntry> tls_rings;
@@ -129,22 +122,21 @@ struct io_uring *PosixEnv::get_thread_local_ring() {
 #endif
 }
 
-Status PosixEnv::new_sequential_file_reader(const std::string &filename, SequentialFileReader **result,
-                                            size_t buffer_size) {
+Status PosixEnv::new_seq_file(const std::string &filename, SeqFile **result, size_t buffer_size) {
     int flags = O_RDONLY | kOpenBaseFlags;
     if (direct_io_) { flags |= O_DIRECT; }
 
     int fd = ::open(filename.c_str(), flags, 0);
     if (fd < 0) { return posix_error(filename, errno); }
 
-    size_t buf_size = (buffer_size != 0) ? buffer_size : kSeqFileReaderBufSize;
-    AlignedBuffer buf(buf_size, kDirectIOAlignment);
-    *result = new PosixSequentialFileReader(filename, fd, &buf, buf_size, direct_io_);
+    size_t buf_size = (buffer_size != 0) ? buffer_size : kSeqFileBufferSize;
+    AlignedBuffer buf(buf_size, io_alignment_);
+    *result = new PosixSeqFile(filename, fd, &buf, direct_io_);
 
     return Status::ok();
 }
 
-Status PosixEnv::new_random_access_file_reader(const std::string &filename, RandomAccessFileReader **result) {
+Status PosixEnv::new_rand_file(const std::string &filename, RandFile **result) {
     int fd = -1;
 
     if (fd_limiter_.acquire()) {
@@ -154,59 +146,44 @@ Status PosixEnv::new_random_access_file_reader(const std::string &filename, Rand
         fd = ::open(filename.c_str(), flags, 0644);
         if (fd < 0) {
             int err = errno;
-            // Release the limiter slot if open failed
             fd_limiter_.release();
             return posix_error(filename, err);
         }
     }
 
-    // The reader resolves this thread's batcher per call (see
-    // read_batcher_for_thread()), so it is never bound to the opening thread's.
-    *result = new PosixRandomAccessFileReader(filename, fd, &fd_limiter_, this, direct_io_);
+    *result = new PosixRandFile(filename, fd, &fd_limiter_, direct_io_, io_alignment_);
     return Status::ok();
 }
 
-ReadBatcher *PosixEnv::read_batcher_for_thread() { return batcher_for_thread_(); }
+BatchReader *PosixEnv::batch_reader_for_thread() { return batcher_for_thread_(); }
 
-ReadBatcher *PosixEnv::batcher_for_thread_() {
-    // One batcher per thread, owned here and resolved by every reader this
-    // environment hands out, so it has a lifetime the readers can rely on.  It
-    // is bound to this thread's ring (nullptr without io_uring) and, like that
-    // ring, is created on first use and freed when the thread exits; destroying
-    // it by hand while readers still borrowed it would dangle their pointers.
-    thread_local std::unordered_map<uint64_t, std::unique_ptr<ReadBatcher>> batchers;
+BatchReader *PosixEnv::batcher_for_thread_() {
+    thread_local std::unordered_map<uint64_t, std::unique_ptr<BatchReader>> batchers;
 
     auto it = batchers.find(env_id_);
     if (it != batchers.end()) { return it->second.get(); }
 
-    std::unique_ptr<ReadBatcher> batcher(new PosixReadBatcher(get_thread_local_ring(), direct_io_));
-    ReadBatcher *const raw = batcher.get();
+    std::unique_ptr<PosixBatchReader> batcher(new PosixBatchReader(get_thread_local_ring(), direct_io_));
+    BatchReader *const raw = batcher.get();
     batchers.emplace(env_id_, std::move(batcher));
     return raw;
 }
 
-Status PosixEnv::new_writable_file_writer(const std::string &filename, WritableFileWriter **result,
-                                          size_t buffer_size) {
+Status PosixEnv::new_writable_file(const std::string &filename, WritableFile **result, size_t buffer_size) {
     int flags = O_CREAT | O_WRONLY | O_TRUNC | kOpenBaseFlags;
     if (direct_io_) { flags |= O_DIRECT; }
 
     int fd = ::open(filename.c_str(), flags, 0644);
     if (fd < 0) { return posix_error(filename, errno); }
 
-    size_t buf_size = (buffer_size != 0) ? buffer_size : kWritableFileBufSize;
-    AlignedBuffer buf(buf_size, kDirectIOAlignment);
-    *result = new PosixWritableFileWriter(filename, fd, &buf, direct_io_);
+    size_t buf_size = (buffer_size != 0) ? buffer_size : kWritableFileBufferSize;
+    AlignedBuffer buf(buf_size, io_alignment_);
+    *result = new PosixWritableFile(filename, fd, &buf, direct_io_);
 
     return Status::ok();
 }
 
-Status PosixEnv::new_appendable_file_writer(const std::string &filename, WritableFileWriter **result,
-                                            size_t buffer_size) {
-    // O_APPEND and O_DIRECT do not mix: on Linux an append-mode write ignores
-    // the supplied offset, so we could never place a block-aligned write. When
-    // direct I/O is requested, position writes ourselves via the tracked file
-    // size instead of relying on O_APPEND. O_RDWR is required because the
-    // first flush may read-modify-write a leading partial block.
+Status PosixEnv::new_appendable_file(const std::string &filename, WritableFile **result, size_t buffer_size) {
     int flags = O_CREAT | kOpenBaseFlags;
     if (direct_io_) {
         flags |= O_RDWR | O_DIRECT;
@@ -217,8 +194,8 @@ Status PosixEnv::new_appendable_file_writer(const std::string &filename, Writabl
     int fd = ::open(filename.c_str(), flags, 0644);
     if (fd < 0) { return posix_error(filename, errno); }
 
-    size_t buf_size = (buffer_size != 0) ? buffer_size : kWritableFileBufSize;
-    AlignedBuffer buf(buf_size, kDirectIOAlignment);
+    size_t buf_size = (buffer_size != 0) ? buffer_size : kWritableFileBufferSize;
+    AlignedBuffer buf(buf_size, io_alignment_);
 
     uint64_t file_size = 0;
     Status s = get_file_size(filename, &file_size);
@@ -227,8 +204,12 @@ Status PosixEnv::new_appendable_file_writer(const std::string &filename, Writabl
         return s;
     }
 
-    *result = new PosixWritableFileWriter(filename, fd, &buf, direct_io_, file_size);
+    *result = new PosixWritableFile(filename, fd, &buf, direct_io_, file_size);
+    return Status::ok();
+}
 
+Status PosixEnv::new_batch_reader(BatchReader **result, size_t threads) {
+    *result = new PosixBatchReader(get_thread_local_ring(), direct_io_, threads);
     return Status::ok();
 }
 
@@ -334,11 +315,7 @@ Status PosixEnv::unlock_file(FileLock *lock) {
     return Status::ok();
 }
 
-void PosixEnv::schedule(void (*function)(void *arg), void *arg) {
-    // Env::schedule reports nothing, so a rejected task (pool shutting down or
-    // no workers available) is dropped. The pool owns that decision.
-    pool.enqueue(function, arg);
-}
+void PosixEnv::schedule(void (*function)(void *arg), void *arg) { pool.enqueue(function, arg); }
 
 Status PosixEnv::get_test_dir(std::string *result) {
     const char *env = std::getenv("TEST_TMPDIR");
@@ -350,8 +327,6 @@ Status PosixEnv::get_test_dir(std::string *result) {
         *result = buf;
     }
 
-    // The CreateDir status is ignored because the directory may already
-    // exist.
     create_dir(*result);
 
     return Status::ok();
@@ -373,17 +348,6 @@ Status PosixEnv::new_logger(const std::string &filename, Logger **result) {
         *result = new PosixLogger(fp);
         return Status::ok();
     }
-}
-
-Status PosixEnv::new_read_batcher(ReadBatcher **result) {
-    *result = nullptr;
-
-    // The batcher borrows this thread's ring (nullptr when io_uring is
-    // unavailable), so it must be used and destroyed on the calling thread:
-    // the ring is owned by the thread-local registry and freed when the thread
-    // exits.  A null ring is not an error; the batcher falls back to pread(2).
-    *result = new PosixReadBatcher(get_thread_local_ring(), direct_io_);
-    return Status::ok();
 }
 
 uint64_t PosixEnv::now_micros() {

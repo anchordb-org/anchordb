@@ -14,47 +14,35 @@
 
 #pragma once
 
-#if defined(_WIN32)
-    #include "port_win.h"
+#ifdef _WIN32
+    #include "win.h" // IWYU pragma: keep
 #else
-    #include "port_posix.h" // IWYU pragma: keep
+    #include "posix.h" // IWYU pragma: keep
 #endif
 
-#include "port_stdcxx.h" // IWYU pragma: keep
+#include "stdcxx.h" // IWYU pragma: keep
+#include "thread.h" // IWYU pragma: keep
 
-#if defined(_MSC_VER)
-    #include <intrin.h>
-#elif defined(HAS_X86)
-    #include <x86intrin.h>
+#ifndef HAS_SNAPPY
+    #define HAS_SNAPPY 0
 #endif
 
-#if defined(__ARM_FEATURE_CRC32)
-    #include <arm_acle.h>
+#ifndef HAS_ZSTD
+    #define HAS_ZSTD 0
 #endif
 
-#if defined(HAS_X86)
-    #include <immintrin.h>
-#elif defined(HAS_ARM)
-    #include <arm_neon.h>
+#ifndef HAS_LZ4
+    #define HAS_LZ4 0
 #endif
 
-#if HAS_SNAPPY
-    #include <snappy.h>
-#endif // HAVE_SNAPPY
-#if HAS_ZSTD
-    #include <zstd.h>
-#endif // HAVE_ZSTD
-#if HAS_LZ4
-    #include <lz4frame.h>
-#endif // HAS_LZ4
-#if HAS_ZLIB
-    #include <zlib.h>
-#endif // HAS_ZLIB
-
-#ifndef ANCHORDB_DIRECT_IO_DEFAULT
-    #define ANCHORDB_DIRECT_IO_DEFAULT 1
+#ifndef HAS_ZLIB
+    #define HAS_ZLIB 0
 #endif
 
-#ifndef ANCHORDB_HAS_TCMALLOC
-    #define ANCHORDB_HAS_TCMALLOC 0
+#ifndef HAS_TCMALLOC
+    #define HAS_TCMALLOC 0
+#endif
+
+#ifndef HAS_MIMALLOC
+    #define HAS_MIMALLOC 0
 #endif

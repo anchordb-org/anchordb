@@ -14,18 +14,9 @@
 
 #pragma once
 
-// Synchronous POSIX I/O used when io_uring is unavailable.
-//
-// The access pattern determines the syscall:
-//   - sequential streaming  -> read()
-//   - random/positional     -> pread()/pwrite()
-//
-// All helpers retry EINTR and preserve the number of bytes transferred when a
-// later syscall fails, so callers can distinguish EOF from an error.
-
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/status.h"
-#include "file/file_meta.h"
+#include "file/util.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -33,10 +24,10 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-namespace file_internal {
+namespace detail {
 
-// Reads up to |n| bytes from the current file offset with read(2).
-inline Status sync_read(const std::string &filename, int fd, char *dst, size_t n, size_t *bytes_read) {
+// Reads up to |n| bytes from the current file offset.
+inline Status read(const std::string &filename, int fd, char *dst, size_t n, size_t *bytes_read) {
     *bytes_read = 0;
     while (*bytes_read < n) {
         ::ssize_t r = ::read(fd, dst + *bytes_read, n - *bytes_read);
@@ -50,9 +41,8 @@ inline Status sync_read(const std::string &filename, int fd, char *dst, size_t n
     return Status::ok();
 }
 
-// Reads up to |n| bytes at an absolute |offset| with pread(2).
-inline Status sync_pread(const std::string &filename, int fd, char *dst, size_t n, uint64_t offset,
-                         size_t *bytes_read) {
+// Reads up to |n| bytes at an absolute |offset|.
+inline Status pread(const std::string &filename, int fd, char *dst, size_t n, uint64_t offset, size_t *bytes_read) {
     *bytes_read = 0;
     while (*bytes_read < n) {
         ::ssize_t r = ::pread(fd, dst + *bytes_read, n - *bytes_read, static_cast<off_t>(offset + *bytes_read));
@@ -66,8 +56,8 @@ inline Status sync_pread(const std::string &filename, int fd, char *dst, size_t 
     return Status::ok();
 }
 
-// Writes all |n| bytes at an absolute |offset| with pwrite(2).
-inline Status sync_pwrite(const std::string &filename, int fd, const char *src, size_t n, uint64_t offset) {
+// Writes all |n| bytes at an absolute |offset|.
+inline Status pwrite(const std::string &filename, int fd, const char *src, size_t n, uint64_t offset) {
     size_t written = 0;
     while (written < n) {
         ::ssize_t r = ::pwrite(fd, src + written, n - written, static_cast<off_t>(offset + written));
@@ -81,6 +71,6 @@ inline Status sync_pwrite(const std::string &filename, int fd, const char *src, 
     return Status::ok();
 }
 
-} // namespace file_internal
+} // namespace detail
 
 } // namespace ANCHORDB_NAMESPACE

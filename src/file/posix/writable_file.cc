@@ -12,27 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "writable_file.h"
 #include "anchordb/anchordb_namespace.h"
-#include "sync_io.h"
-#include "writer.h"
+#include "file/util.h"
+#include "io.h"
+#include "port/port.h" // IWYU pragma: keep
 #include <fcntl.h>
 #include <unistd.h>
 
 namespace ANCHORDB_NAMESPACE {
-Status PosixWritableFileWriter::write_at_(const char *src, size_t len, uint64_t offset) {
-    // Positional write: the writer never depends on a shared file position.
-    return file_internal::sync_pwrite(filename_, fd_, src, len, offset);
+
+Status PosixWritableFile::write_at_(const char *src, size_t len, uint64_t offset) {
+    return detail::pwrite(filename_, fd_, src, len, offset);
 }
 
-Status PosixWritableFileWriter::append(std::string_view data) {
+Status PosixWritableFile::append(std::string_view data) {
     const char *src = data.data();
     size_t left = data.size();
 
     while (left > 0) {
         if (direct_io_ && buf_.current_size() == 0) {
-            bool is_src_aligned = (reinterpret_cast<uintptr_t>(src) % kDirectIOAlignment == 0);
-            bool is_offset_aligned = (filesize_ % kDirectIOAlignment == 0);
-            bool is_len_aligned = (left % kDirectIOAlignment == 0);
+            bool is_src_aligned = is_aligned(reinterpret_cast<uintptr_t>(src));
+            bool is_offset_aligned = is_aligned(filesize_);
+            bool is_len_aligned = is_aligned(left);
 
             if (is_src_aligned && is_offset_aligned && is_len_aligned) {
                 Status s = write_at_(src, left, filesize_);
@@ -57,7 +59,7 @@ Status PosixWritableFileWriter::append(std::string_view data) {
     return Status::ok();
 }
 
-Status PosixWritableFileWriter::close() {
+Status PosixWritableFile::close() {
     Status s = flush_buffer();
 
     if (direct_io_ && s.is_ok() && fd_ >= 0) {
@@ -65,8 +67,8 @@ Status PosixWritableFileWriter::close() {
     }
 
     if (fd_ >= 0) {
-        // Mark closed before the syscall so a second close() (for example
-        // from the destructor) is a no-op instead of closing a reused fd.
+        // Mark the fd closed before the syscall so a second close() from the
+        // destructor can't close a reused fd.
         const int fd = fd_;
         fd_ = -1;
         if (::close(fd) < 0 && s.is_ok()) { s = posix_error(filename_, errno); }
@@ -75,7 +77,7 @@ Status PosixWritableFileWriter::close() {
     return s;
 }
 
-Status PosixWritableFileWriter::sync() {
+Status PosixWritableFile::sync() {
     Status s = flush_buffer();
     if (!s.is_ok()) return s;
     if (fd_ < 0) { return posix_error(filename_, EBADF); }
@@ -85,7 +87,7 @@ Status PosixWritableFileWriter::sync() {
     return Status::ok();
 }
 
-Status PosixWritableFileWriter::flush_buffer() {
+Status PosixWritableFile::flush_buffer() {
     if (buf_.current_size() == 0) return Status::ok();
 
     const size_t logical_bytes = buf_.current_size();
@@ -98,28 +100,25 @@ Status PosixWritableFileWriter::flush_buffer() {
         return Status::ok();
     }
 
-    // O_DIRECT requires both the file offset and the transfer length to be
-    // block-aligned. buf_offset_ is kept aligned (see the tail handling at the
-    // bottom); the one exception is the first write to an appendable file
-    // whose initial size is not aligned, handled with a read-modify-write of
-    // the leading partial block.
+    // O_DIRECT needs an aligned offset and length. An unaligned starting offset
+    // (appending to an existing file) is handled with read-modify-write.
     const char *written = buf_.data();
     uint64_t write_offset = buf_offset_;
     size_t write_len = logical_bytes;
     AlignedBuffer lead_block;
 
-    if ((buf_offset_ % kDirectIOAlignment) != 0) {
-        const uint64_t aligned_start = buf_offset_ & ~(static_cast<uint64_t>(kDirectIOAlignment) - 1);
+    if (!is_aligned(buf_offset_)) {
+        const uint64_t aligned_start = align_down(buf_offset_);
         const size_t leading = static_cast<size_t>(buf_offset_ - aligned_start);
-        const size_t total = round_up(leading + logical_bytes, kDirectIOAlignment);
+        const size_t total = static_cast<size_t>(align_up(leading + logical_bytes));
 
-        lead_block = AlignedBuffer(total, kDirectIOAlignment);
+        lead_block = AlignedBuffer(total, kDirectIoAlignment);
         if (!lead_block.is_allocated()) {
             return Status::io_error(std::string_view("Failed to allocate aligned buffer for O_DIRECT write"));
         }
 
         size_t got = 0;
-        Status s = file_internal::sync_pread(filename_, fd_, lead_block.data(), total, aligned_start, &got);
+        Status s = detail::pread(filename_, fd_, lead_block.data(), total, aligned_start, &got);
         if (!s.is_ok()) return s;
         if (got < total) { std::memset(lead_block.data() + got, 0, total - got); }
         std::memcpy(lead_block.data() + leading, buf_.data(), logical_bytes);
@@ -131,24 +130,20 @@ Status PosixWritableFileWriter::flush_buffer() {
         write_offset = aligned_start;
         write_len = total;
     } else {
-        const size_t padded = round_up(logical_bytes, kDirectIOAlignment);
+        const size_t padded = static_cast<size_t>(align_up(logical_bytes));
         std::memset(buf_.data() + logical_bytes, 0, padded - logical_bytes);
         Status s = write_at_(buf_.data(), padded, buf_offset_);
         if (!s.is_ok()) return s;
         write_len = padded;
     }
 
-    // The aligned write may have extended the file with padding. Trim it so the
-    // on-disk size always equals the logical size, keeping a reopen (and a
-    // crash after sync) from mistaking padding for data.
+    // The aligned write may have added padding past the logical size; trim it.
     if (write_offset + write_len > filesize_) {
         if (::ftruncate(fd_, static_cast<off_t>(filesize_)) < 0) { return posix_error(filename_, errno); }
     }
 
-    // Retain the sub-block tail that belongs to the last (padded) block so the
-    // next flush can rewrite it at an aligned offset. This keeps the logical
-    // byte stream contiguous while never issuing an unaligned O_DIRECT write.
-    const size_t tail = static_cast<size_t>(filesize_ % kDirectIOAlignment);
+    // Keep the sub-block tail so the next flush can rewrite it at an aligned offset.
+    const size_t tail = static_cast<size_t>(filesize_ % kDirectIoAlignment);
     if (tail != 0) {
         std::memmove(buf_.data(), written + (logical_bytes - tail), tail);
         buf_.size(tail);
@@ -161,11 +156,11 @@ Status PosixWritableFileWriter::flush_buffer() {
     return Status::ok();
 }
 
-Status PosixWritableFileWriter::sync_dir_if_manifest() {
+Status PosixWritableFile::sync_dir_if_manifest() {
     Status status;
     if (!is_manifest_) { return status; }
 
-    int fd = ::open(dirname_.c_str(), O_RDONLY | O_CLOEXEC);
+    int fd = ::open(dirname_.c_str(), O_RDONLY | kOpenBaseFlags);
     if (fd < 0) {
         status = posix_error(dirname_, errno);
     } else {
@@ -175,18 +170,11 @@ Status PosixWritableFileWriter::sync_dir_if_manifest() {
     return status;
 }
 
-Status PosixWritableFileWriter::sync_fd(int fd, const std::string &fd_path) {
+Status PosixWritableFile::sync_fd(int fd, const std::string &fd_path) {
     bool sync_success = ::fdatasync(fd) == 0;
 
     if (sync_success) { return Status::ok(); }
     return posix_error(fd_path, errno);
 }
 
-std::string PosixWritableFileWriter::dirname(const std::string &filename) {
-    std::string::size_type separator_pos = filename.rfind('/');
-    if (separator_pos == std::string::npos) { return std::string("."); }
-    assert(filename.find('/', separator_pos + 1) == std::string::npos);
-
-    return filename.substr(0, separator_pos);
-}
 } // namespace ANCHORDB_NAMESPACE

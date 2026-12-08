@@ -65,7 +65,10 @@ struct ANCHORDB_EXPORT Options {
 
     // Environment used for all I/O.  Defaults to the platform Env; the database
     // does not take ownership.
-    Env *env = Env::default_env();
+    Env *env = Env::env();
+    bool use_direct_io = false;
+    size_t io_alignment = 4096;
+
     // Optional diagnostics logger.  Not owned by the database.
     Logger *info_log = nullptr;
 

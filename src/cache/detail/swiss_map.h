@@ -14,13 +14,20 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "cache/util.h"
 #include "port/port.h" // IWYU pragma: keep
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
-#include "anchordb/anchordb_namespace.h"
+#if defined(_MSC_VER)
+    #include <intrin.h>
+#elif defined(HAS_X86)
+    #include <immintrin.h>
+#elif defined(HAS_ARM)
+    #include <arm_neon.h>
+#endif
 
 namespace ANCHORDB_NAMESPACE {
 

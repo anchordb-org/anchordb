@@ -15,7 +15,6 @@
 #pragma once
 
 #include "port/port.h" // IWYU pragma: keep
-#include "port/port_posix.h"
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -72,35 +71,50 @@ class AlignedBuffer {
         return *this;
     }
 
-    void re_allocate(size_t req_capacity, bool copy_data = false, uint64_t copy_offset = 0, size_t copy_len = 0) {
+    // Grows the buffer to fit at least `req_capacity` bytes (rounded up to
+    // alignment). Passing 0 frees it. With `copy_data`, keeps up to `copy_len`
+    // bytes starting at `copy_offset` (0 means "to the end"). Returns false if
+    // allocation fails, leaving the buffer as it was.
+    bool re_allocate(size_t req_capacity, bool copy_data = false, uint64_t copy_offset = 0, size_t copy_len = 0) {
         assert(alignment_ > 0);
         assert((alignment_ & (alignment_ - 1)) == 0);
 
-        copy_len = copy_len > 0 ? copy_len : cursize_;
-        if (copy_data && req_capacity < copy_len) { return; }
-        size_t new_capacity = round_up(req_capacity, alignment_);
+        size_t kept = 0;
+        if (copy_data) {
+            if (copy_offset > cursize_) { return false; }
+            const size_t available = cursize_ - static_cast<size_t>(copy_offset);
+            kept = copy_len > 0 ? std::min(copy_len, available) : available;
+        }
+
+        const size_t new_capacity = round_up(req_capacity, alignment_);
+        if (new_capacity == capacity_) {
+            if (copy_data) {
+                if (kept > 0) { std::memmove(bufstart_, bufstart_ + copy_offset, kept); }
+                cursize_ = kept;
+            }
+            return true;
+        }
+        if (new_capacity == 0) {
+            free();
+            return true;
+        }
 
         void *raw_ptr = nullptr;
-        if (alloc_aligned(&raw_ptr, new_capacity, alignment_) != 0) {
-            bufstart_ = nullptr;
-            capacity_ = 0;
-            return;
-        }
+        if (alloc_aligned(&raw_ptr, new_capacity, alignment_) != 0) { return false; }
         char *new_bufstart = static_cast<char *>(raw_ptr);
 
-        if (copy_data && bufstart_ != nullptr) {
-            assert(bufstart_ + copy_offset + copy_len <= bufstart_ + cursize_);
-            memcpy(new_bufstart, bufstart_ + copy_offset, copy_len);
-            cursize_ = copy_len;
+        if (copy_data) {
+            kept = std::min(kept, new_capacity);
+            if (kept > 0) { std::memcpy(new_bufstart, bufstart_ + copy_offset, kept); }
+            cursize_ = kept;
         } else {
             cursize_ = 0;
         }
 
-        char *old_buf = bufstart_;
-        capacity_ = new_capacity;
+        if (bufstart_ != nullptr) { free_aligned(bufstart_); }
         bufstart_ = new_bufstart;
-
-        if (old_buf) { free_aligned(static_cast<void *>(old_buf)); }
+        capacity_ = new_capacity;
+        return true;
     }
 
     size_t append(const char *src, size_t size) {
@@ -125,7 +139,10 @@ class AlignedBuffer {
 
     char *data() const { return bufstart_; }
     char *dest() const { return bufstart_ + cursize_; }
-    void size(size_t cursize) { cursize_ = cursize; }
+    void size(size_t cursize) {
+        assert(cursize <= capacity_);
+        cursize_ = cursize;
+    }
     size_t capacity() const { return capacity_; }
     size_t current_size() const { return cursize_; }
     size_t alignment() const { return alignment_; }

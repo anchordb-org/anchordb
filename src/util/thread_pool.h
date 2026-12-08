@@ -14,12 +14,11 @@
 
 #pragma once
 
-#include "port/port_thread.h"
-
+#include "port/port.h" // IWYU pragma: keep
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
-#include <functional>
 #include <mutex>
 #include <queue>
 #include <thread>
@@ -31,47 +30,16 @@
 namespace ANCHORDB_NAMESPACE {
 
 // A fixed-size pool of worker threads that execute queued tasks.
-//
-// Tasks are executed outside the queue lock so that workers can run in
-// parallel. On destruction the pool performs a graceful shutdown: workers
-// finish the tasks already queued (new tasks are rejected) and are then
-// joined.
-//
-// Thread creation is best-effort: if the system cannot start all requested
-// workers, the pool runs with however many it managed to start. If none could
-// be started, the pool rejects every task (enqueue returns false). Use
-// thread_count() to observe the actual number of workers.
+// Workers are created lazily on first use and grow up to the configured ceiling.
 class ThreadPool {
   public:
-    using Task = std::function<void()>;
-
-    // Returns a sensible default worker count: the number of hardware threads,
-    // falling back to 1 when that cannot be determined.
     static size_t default_thread_count() noexcept {
-        const unsigned int hw = std::thread::hardware_concurrency();
-        return hw == 0 ? 1 : static_cast<size_t>(hw);
+        return std::max<size_t>(1, static_cast<size_t>(std::thread::hardware_concurrency()));
     }
 
-    // Constructs a pool with `thread_count` worker threads. A count of zero
-    // falls back to default_thread_count().
-    explicit ThreadPool(size_t thread_count = default_thread_count()) : stop_(false), active_workers_(0) {
-        if (thread_count == 0) { thread_count = default_thread_count(); }
-
-        workers_.reserve(thread_count);
-        for (size_t i = 0; i < thread_count; ++i) {
-            NativeThreadHandle handle{};
-            if (!thread_create(handle, &ThreadPool::worker_entry, this)) {
-                break; // Best-effort: keep the workers we managed to start.
-            }
-            workers_.push_back(handle);
-        }
-
-        if (workers_.empty()) {
-            // No worker could be started. Reject tasks rather than queue work
-            // that will never run.
-            stop_ = true;
-        }
-    }
+    explicit ThreadPool(size_t thread_count = 0)
+        : max_workers_(thread_count == 0 ? default_thread_count() : thread_count), stop_(false), active_workers_(0),
+          pending_tasks_(0), worker_count_(0) {}
 
     ThreadPool(const ThreadPool &) = delete;
     ThreadPool &operator=(const ThreadPool &) = delete;
@@ -80,53 +48,45 @@ class ThreadPool {
 
     ~ThreadPool() { shutdown(); }
 
-    // Stops accepting new tasks, lets the workers finish the tasks already
-    // queued, and joins them. Idempotent, so it is safe to call explicitly
-    // before destruction when the pool must be drained ahead of other members
-    // (see PosixEnv::~PosixEnv).
     void shutdown() noexcept {
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
-            if (stop_) {
-                return; // Already shut down or never started.
-            }
-            stop_ = true;
+            if (stop_) { return; }
+            stop_.store(true, std::memory_order_relaxed);
         }
         cv_.notify_all();
         join_workers();
     }
 
-    // Schedules a std::function<void()> task into the queue.
-    // Returns false if the pool is shutting down and the task was rejected.
-    bool enqueue(Task task) {
+    // Returns false if the pool is shutting down or the first worker could not
+    // be created, in which case the task is rejected.
+    bool enqueue(void (*task)(void *), void *arg) {
+        if (task == nullptr) { return false; }
         {
             std::lock_guard<std::mutex> lock(queue_mutex_);
-            if (stop_) {
-                return false; // Reject tasks if pool is shutting down
+            if (stop_) { return false; }
+
+            if (workers_.empty() && !spawn_worker_locked()) {
+                stop_.store(true, std::memory_order_release);
+                return false;
             }
+
+            // The first task spins up the pool; a failure here rejects it.
             tasks_.push(std::move(task));
+            pending_tasks_.fetch_add(1, std::memory_order_relaxed);
+            grow_workers_locked();
         }
         cv_.notify_one();
         return true;
     }
 
-    // C-style function pointer overload.
-    // Returns false if `function` is null or the pool is shutting down.
-    bool enqueue(void (*function)(void *), void *arg) {
-        if (function == nullptr) { return false; }
-        return enqueue([function, arg]() { function(arg); });
-    }
-
-    // Returns the total number of worker threads in the pool.
-    size_t thread_count() const noexcept { return workers_.size(); }
-
-    // Lock-free check for the number of tasks currently executing.
+    size_t thread_count() const noexcept { return worker_count_.load(std::memory_order_relaxed); }
+    size_t max_thread_count() const noexcept { return max_workers_; }
     size_t active_workers() const noexcept { return active_workers_.load(std::memory_order_relaxed); }
 
-    // Returns true when no tasks are queued and none are executing.
     bool is_idle() const {
-        std::lock_guard<std::mutex> lock(queue_mutex_);
-        return tasks_.empty() && active_workers_.load(std::memory_order_relaxed) == 0;
+        return pending_tasks_.load(std::memory_order_relaxed) == 0 &&
+               active_workers_.load(std::memory_order_relaxed) == 0;
     }
 
   private:
@@ -142,41 +102,63 @@ class ThreadPool {
     }
 #endif
 
+    // Creates one worker.  Caller holds queue_mutex_.
+    bool spawn_worker_locked() {
+        if (workers_.size() >= max_workers_) { return false; }
+
+        ThreadHandle handle{};
+        if (!thread_create(handle, &ThreadPool::worker_entry, this)) { return false; }
+        workers_.push_back(handle);
+        worker_count_.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+
+    // Spawns workers until every queued task has an idle worker or the cap is
+    // reached.  Caller holds queue_mutex_.
+    void grow_workers_locked() {
+        while (workers_.size() < max_workers_) {
+            const size_t active = active_workers_.load(std::memory_order_relaxed);
+            const size_t idle = workers_.size() > active ? workers_.size() - active : 0;
+            if (tasks_.size() <= idle) { break; }
+            if (!spawn_worker_locked()) { break; }
+        }
+    }
+
     void worker_loop() {
         while (true) {
-            Task task;
+            void (*task)(void *) = nullptr;
+            void *arg = nullptr;
             {
                 std::unique_lock<std::mutex> lock(queue_mutex_);
                 cv_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
 
                 if (stop_ && tasks_.empty()) { return; }
 
-                task = std::move(tasks_.front());
+                task = tasks_.front();
                 tasks_.pop();
 
-                // Count the task as active while still holding the lock so that
-                // is_idle() cannot observe an empty queue with no active task
-                // while this task is in flight.
+                pending_tasks_.fetch_sub(1, std::memory_order_relaxed);
                 active_workers_.fetch_add(1, std::memory_order_relaxed);
             }
 
-            // Execute the task outside the lock to allow parallel
-            // ingestion/execution.
-            task();
+            task(arg);
             active_workers_.fetch_sub(1, std::memory_order_relaxed);
         }
     }
 
     void join_workers() noexcept {
-        for (NativeThreadHandle handle : workers_) { thread_join(handle); }
+        for (ThreadHandle handle : workers_) { thread_join(handle); }
     }
 
-    std::vector<NativeThreadHandle> workers_;
-    std::queue<Task> tasks_;
+    const size_t max_workers_;
+    std::vector<ThreadHandle> workers_;
+    std::queue<void (*)(void *)> tasks_;
     mutable std::mutex queue_mutex_;
     std::condition_variable cv_;
-    bool stop_;
+    std::atomic<bool> stop_;
     std::atomic<size_t> active_workers_;
+    std::atomic<size_t> pending_tasks_;
+    std::atomic<size_t> worker_count_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

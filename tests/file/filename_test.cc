@@ -117,6 +117,28 @@ TEST_F(FilenameTest, ParseStripsWhicheverSeparatorTheHostUsed) {
     EXPECT_EQ(adb::FileType::kLogFile, type);
 }
 
+// dirname() accepts both separator flavours, matching parse_filename(), so a
+// path generated on one platform can be split on the other.
+TEST_F(FilenameTest, DirnameSplitsBothSeparatorFlavours) {
+    EXPECT_EQ("db", adb::dirname("db/000001-Log.adb"));
+    EXPECT_EQ("C:\\db", adb::dirname("C:\\db\\000006-Log.adb"));
+    EXPECT_EQ("C:\\db", adb::dirname("C:\\db/000006-Log.adb"));
+    EXPECT_EQ("a/b", adb::dirname("a/b/c"));
+    EXPECT_EQ("db", adb::dirname(adb::log_filename("db/", 1)));
+}
+
+TEST_F(FilenameTest, DirnameWithoutDirectoryIsCurrentDirectory) {
+    EXPECT_EQ(".", adb::dirname("000001-Log.adb"));
+    EXPECT_EQ(".", adb::dirname(""));
+}
+
+// A separator at the root must survive; dropping it would leave the empty
+// string, which cannot be opened.
+TEST_F(FilenameTest, DirnameKeepsRootSeparator) {
+    EXPECT_EQ("/", adb::dirname("/000001-Log.adb"));
+    EXPECT_EQ("C:\\", adb::dirname("C:\\000001-Log.adb"));
+}
+
 TEST_F(FilenameTest, ParseRejectsUnknownOrMalformedNames) {
     uint64_t number = 0;
     adb::FileType type = adb::FileType::kCurrentFile;

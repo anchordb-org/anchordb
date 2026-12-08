@@ -16,18 +16,14 @@
 
 #include <anchordb/export.h>
 #include <concepts>
+#include <stdlib.h>
 #include <string>
 #include <string_view>
 
 #include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
-// Lightweight status/error result returned by most operations.
-//
-// A Status is cheap to copy (the common success case shares a null state) and
-// is safe to hold across threads once constructed.  Use is_ok() to test for
-// success and the is_*() predicates to classify an error; to_str() returns a
-// printable description.
+
 class ANCHORDB_EXPORT Status {
   public:
     // Creates a success status.
@@ -54,10 +50,6 @@ class ANCHORDB_EXPORT Status {
     // Returns a success status.
     static Status ok() { return Status(); }
 
-    // Factory functions returning an error status of a specific kind.  `msg`
-    // is the primary description; the optional `msg2` adds secondary context
-    // (e.g. a key or file name) and is omitted from the printed form when
-    // empty.
     static Status not_found(std::string_view msg, std::string_view msg2 = std::string_view()) {
         return Status(Code::NotFound, msg, msg2);
     }
@@ -74,14 +66,6 @@ class ANCHORDB_EXPORT Status {
         return Status(Code::IoError, msg, msg2);
     }
 
-    // Convenience overloads for callers that already hold owned strings.
-    //
-    // These are constrained templates rather than plain std::string overloads:
-    // a plain overload would make calls with string literals ambiguous, because
-    // a literal converts equally well to std::string and std::string_view.  The
-    // constraints keep the overload viable only when every argument is already
-    // a std::string, so literals and mixed argument lists still select the
-    // string_view overload above.
     template <typename T1, typename T2 = std::string>
         requires std::same_as<T1, std::string> && std::same_as<T2, std::string>
     static Status not_found(const T1 &msg, const T2 &msg2 = std::string()) {

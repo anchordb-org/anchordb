@@ -26,11 +26,11 @@ namespace ANCHORDB_NAMESPACE {
 // time; if the corresponding library was not found, new_compressor() returns a
 // disabled (pass-through) Compressor for it.
 enum class ANCHORDB_EXPORT CompressionType {
-    None = 0x0,   // no compression; blocks are stored verbatim
-    Snappy = 0x1, // fast, moderate ratio
-    Zstd = 0x2,   // tunable level, high ratio
-    Lz4 = 0x3,    // very fast, lower ratio
-    Zlib = 0x4,   // deflate
+    None = 0x0,
+    Snappy = 0x1,
+    Zstd = 0x2,
+    Lz4 = 0x3,
+    Zlib = 0x4,
 };
 
 // Codec interface, expressed as plain function pointers so a custom codec needs

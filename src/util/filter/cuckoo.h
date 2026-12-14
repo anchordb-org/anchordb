@@ -62,12 +62,8 @@ inline uint32_t cuckoo_rand(uint32_t &state) {
 
 } // namespace
 
-inline const char *cuckoo_name(const void *state_ptr) { return "anchordb.BuiltinCuckooFilter"; }
-
 void cuckoo_create(const void *state_ptr, const std::string_view *keys, size_t n, std::string *dst);
-
 bool cuckoo_match(const void *state_ptr, std::string_view key, std::string_view cuckoo_filter);
-
-inline Filter make_cuckoo_filter() { return Filter{nullptr, &cuckoo_name, &cuckoo_create, &cuckoo_match, nullptr}; }
+Filter make_cuckoo_filter();
 
 } // namespace ANCHORDB_NAMESPACE

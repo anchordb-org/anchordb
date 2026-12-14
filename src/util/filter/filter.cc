@@ -24,6 +24,7 @@ namespace ANCHORDB_NAMESPACE {
 namespace {
 // Bits per key used when new_filter() materializes a sized filter.
 constexpr size_t kDefaultBitsPerKey = 10;
+
 } // namespace
 
 Filter new_bloom_filter(size_t bits_per_key) { return make_bloom_filter(bits_per_key); }
@@ -37,7 +38,7 @@ Filter new_filter(FilterType type) {
     case FilterType::Cuckoo: return new_cuckoo_filter();
     case FilterType::Ribbon: return new_ribbon_filter(kDefaultBitsPerKey);
     case FilterType::Bloom:
-    default: return new_bloom_filter(kDefaultBitsPerKey);
+    default: return Filter{0x0, nullptr, nullptr, nullptr};
     }
 }
 

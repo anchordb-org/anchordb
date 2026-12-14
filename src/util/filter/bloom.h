@@ -27,7 +27,7 @@
 namespace ANCHORDB_NAMESPACE {
 
 namespace {
-inline uint32_t bloom_hash(std::string_view key) { return murmurhash2_32(key.data(), key.size(), 0xbc9f1d34); }
+inline uint32_t bloom_hash(std::string_view key) { return murmurhash2_32(key.data(), key.size(), 0xBC9F1D34); }
 } // namespace
 
 struct BloomFilterState {
@@ -47,19 +47,8 @@ inline const BloomFilterState *intern_bloom_state(size_t bits_per_key, size_t k)
     return &states.try_emplace(bits_per_key, BloomFilterState{bits_per_key, k}).first->second;
 }
 
-inline const char *bloom_name(const void *state_ptr) { return "anchordb.BuiltinBloomFilter"; }
 void bloom_create(const void *state_ptr, const std::string_view *keys, size_t n, std::string *dst);
 bool bloom_match(const void *state_ptr, std::string_view key, std::string_view bloom_filter);
-
-inline Filter make_bloom_filter(size_t bits_per_key) {
-    size_t bits_per_key_ = (bits_per_key > 0) ? bits_per_key : 10;
-    // k = bits_per_key * ln(2)  ≈  bits_per_key * 0.69
-    size_t k_ = static_cast<size_t>(static_cast<double>(bits_per_key_) * 0.69);
-    if (k_ < 1) k_ = 1;
-    if (k_ > 30) k_ = 30;
-    const BloomFilterState *state = intern_bloom_state(bits_per_key_, k_);
-
-    return Filter{state, &bloom_name, &bloom_create, &bloom_match, nullptr};
-}
+Filter make_bloom_filter(size_t bits_per_key);
 
 } // namespace ANCHORDB_NAMESPACE

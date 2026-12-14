@@ -37,17 +37,17 @@ inline constexpr size_t kDefaultMaxVLogValueSize = 1024ull * 1024 * 1024; // 1 G
 // Selects the open-addressing hash-map backend used for cache indexes (see
 // src/cache/).  It affects cache performance, not on-disk format.
 enum class ANCHORDB_EXPORT MapType {
-    RobbinHood = 0x0, // Robin Hood probing
-    Linear = 0x1,     // linear probing
-    Swiss = 0x2,      // Swiss-table grouped probing (default)
+    RobbinHood = 0x0,
+    Linear = 0x1,
+    Swiss = 0x2,
 };
 
 // Selects the replacement policy of the open-table cache (see src/cache/).
 enum class ANCHORDB_EXPORT CacheType {
-    Lru = 0x0,      // least recently used
-    Lirs = 0x1,     // low inter-reference recency set
-    ClockPro = 0x2, // CLOCK-Pro
-    Arc = 0x3,      // adaptive replacement cache
+    Lru = 0x0,
+    Lirs = 0x1,
+    ClockPro = 0x2,
+    Arc = 0x3,
 };
 
 // Configuration for a database handle.  Default-constructed Options are

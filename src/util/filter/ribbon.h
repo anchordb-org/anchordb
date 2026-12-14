@@ -74,16 +74,8 @@ inline const RibbonState *intern_ribbon_state(size_t bits_per_key) {
     return &states.try_emplace(bits_per_key, RibbonState{bits_per_key}).first->second;
 }
 
-inline const char *ribbon_name(const void *state_ptr) { return "anchordb.BuiltinRibbonFilter"; }
-
 void ribbon_create(const void *state_ptr, const std::string_view *keys, size_t n, std::string *dst);
-
 bool ribbon_match(const void *state_ptr, std::string_view key, std::string_view ribbon_filter);
-
-inline Filter make_ribbon_filter(size_t bits_per_key) {
-    size_t bits_per_key_ = (bits_per_key >= 2) ? bits_per_key : 10;
-    const RibbonState *state = intern_ribbon_state(bits_per_key_);
-    return Filter{state, &ribbon_name, &ribbon_create, &ribbon_match, nullptr};
-}
+Filter make_ribbon_filter(size_t bits_per_key);
 
 } // namespace ANCHORDB_NAMESPACE

@@ -2,7 +2,8 @@
 
 > **Work in progress.** AnchorDB is under active development and is **not**
 > ready for production use. The public API, on-disk formats, and build setup may
-> change without notice.
+> change without notice. Current readme is also stale and not synced with current codebase.
+> Consider reading the codebase for better understanding.
 
 AnchorDB is a from-scratch LSM-tree storage engine written in C++20, organized
 as a WiscKey-style key-value/blob store. It follows the LevelDB/RocksDB lineage:

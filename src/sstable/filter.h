@@ -24,15 +24,11 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// On-disk filter file layout; see SSTABLE_FORMAT.md section 4.
+// filter format; see SSTABLE_FORMAT.md;
 inline constexpr char kFilterMagic[4] = {'A', 'N', 'D', 'F'};
-inline constexpr size_t kFilterHeaderSize = sizeof(kFilterMagic) + 1 + sizeof(uint32_t); // magic + name_len + count
+// `crc` + `magic` + `filter_id` + `key_count`
+inline constexpr size_t kFilterHeaderSize = sizeof(uint32_t) + sizeof(kFilterMagic) + 2 * sizeof(uint32_t); // 16B
 
-// Builds the filter file for one SSTable.  Keys are buffered and one filter is
-// created in finish(); they must arrive in ascending index order, and
-// consecutive duplicates are dropped.  With a disabled Filter (null
-// create_filter/name) the builder buffers nothing and finish() returns empty,
-// so no filter file is written.
 class FilterBuilder {
   public:
     explicit FilterBuilder(const Filter &filter);
@@ -40,48 +36,36 @@ class FilterBuilder {
     FilterBuilder(const FilterBuilder &) = delete;
     FilterBuilder &operator=(const FilterBuilder &) = delete;
 
-    // True when create_filter and name are both non-null.
-    bool enabled() const { return enabled_; }
-
-    // Adds one user key.  No-op when disabled.
     void add(std::string_view user_key);
-
-    // Number of distinct keys collected.
-    size_t count() const { return keys_.size(); }
-
-    // Serializes the filter; idempotent, and empty when disabled.
-    const std::string &finish();
+    bool enabled() const { return enabled_; }
+    size_t size() const { return keys_.size(); }
+    std::string_view finish();
 
   private:
+    void write_header_();
+
     Filter filter_;
     bool enabled_;
     std::vector<std::string> keys_;
     std::string last_key_;
-    bool has_last_key_ = false;
-    std::string block_;
+    std::string buffer_;
     bool finished_ = false;
 };
 
-// Answers membership queries for one table from a filter file produced by
-// FilterBuilder.  `block` is borrowed and must outlive the reader.
 class FilterReader {
   public:
-    // Valid only if `block` is well-formed and its embedded name matches
-    // `filter`.
     FilterReader(const Filter &filter, std::string_view block);
 
-    // True if the block is well-formed and matches the supplied Filter.
     bool valid() const { return valid_; }
 
-    // False only if `user_key` is definitely absent; conservative (true) when
-    // the reader is invalid, so a bad filter never hides a key.
+    // False only if `user_key` is definitely absent; or we stay conservative
     bool key_may_match(std::string_view user_key) const;
 
   private:
     Filter filter_;
     std::string_view filter_data_;
     uint32_t key_count_ = 0;
-    bool valid_ = false;
+    bool valid_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

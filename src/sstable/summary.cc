@@ -13,59 +13,64 @@
 // limitations under the License.
 
 #include "sstable/summary.h"
+#include "anchordb/anchordb_namespace.h"
+#include "anchordb/comparator.h"
 #include "util/coding.h"
+#include "util/crc32.h"
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
-#include "anchordb/anchordb_namespace.h"
-#include "anchordb/comparator.h"
-
 namespace ANCHORDB_NAMESPACE {
 
-SummaryBuilder::SummaryBuilder(uint32_t block_size, uint32_t compressor_id, size_t max_key_size,
-                               uint32_t data_compressor_id, uint32_t data_block_size)
-    : block_size_(block_size), compressor_id_(compressor_id), data_compressor_id_(data_compressor_id),
-      data_block_size_(data_block_size), max_key_size_(max_key_size) {
-    write_header_();
+SummaryBuilder::SummaryBuilder(uint32_t block_size, uint32_t compressor_id, size_t max_key_size)
+    : block_size_(block_size), compressor_id_(compressor_id), max_key_size_(max_key_size) {
+    buffer_.resize(256);
 }
 
 void SummaryBuilder::write_header_() {
     char header_buf[kSummaryHeaderSize];
-    encode_fixed_32(header_buf, kSummaryMagic);
-    encode_fixed_32(header_buf + sizeof(uint32_t), kSummaryFormatVersion);
-    encode_fixed_32(header_buf + 2 * sizeof(uint32_t), block_size_);
+    std::memcpy(header_buf + sizeof(uint32_t), kSummaryMagic, sizeof(kSummaryMagic));
+    encode_fixed_32(header_buf + 2 * sizeof(uint32_t), kSummaryFormatVersion);
     encode_fixed_32(header_buf + 3 * sizeof(uint32_t), compressor_id_);
-    encode_fixed_32(header_buf + 4 * sizeof(uint32_t), data_compressor_id_);
-    encode_fixed_32(header_buf + 5 * sizeof(uint32_t), data_block_size_);
-    buffer_.append(header_buf, kSummaryHeaderSize);
+    encode_fixed_32(header_buf + 4 * sizeof(uint32_t), block_size_);
+    encode_fixed_32(header_buf + 5 * sizeof(uint32_t), entry_count_);
+    uint32_t crc = mask(value(header_buf + sizeof(uint32_t), 5 * sizeof(uint32_t)));
+    encode_fixed_32(header_buf, crc);
+    std::memcpy(buffer_.data(), header_buf, kSummaryHeaderSize);
 }
 
-bool SummaryBuilder::add(std::string_view key, uint64_t block_offset, uint32_t compressed_size) {
+bool SummaryBuilder::add(std::string_view key, uint32_t block_offset, uint32_t size) {
     if (key.size() > max_key_size_) { return false; }
 
-    char length_buf[kSummaryKeyLenSize];
-    encode_fixed_32(length_buf, static_cast<uint32_t>(key.size()));
-    buffer_.append(length_buf, kSummaryKeyLenSize);
+    size_t needed = sizeof(uint16_t) + key.size() + (2 * sizeof(uint32_t));
+    if (offset_ + needed >= buffer_.size()) {
+        size_t new_size = std::max(buffer_.size() * 2, offset_ + needed);
+        buffer_.resize(new_size);
+    }
 
-    buffer_.append(key.data(), key.size());
-
-    char offset_buf[kSummaryOffsetSize];
-    encode_fixed_64(offset_buf, block_offset);
-    buffer_.append(offset_buf, kSummaryOffsetSize);
-
-    char compressed_size_buf[kSummaryCompressedSizeSize];
-    encode_fixed_32(compressed_size_buf, compressed_size);
-    buffer_.append(compressed_size_buf, kSummaryCompressedSizeSize);
+    char scratch[4];
+    encode_fixed_16(scratch, static_cast<uint16_t>(key.size()));
+    std::memcpy(buffer_.data() + offset_, scratch, sizeof(uint16_t));
+    offset_ += sizeof(uint16_t);
+    std::memcpy(buffer_.data() + offset_, key.data(), key.size());
+    offset_ += key.size();
+    encode_fixed_32(scratch, block_offset);
+    std::memcpy(buffer_.data() + offset_, scratch, sizeof(uint32_t));
+    offset_ += sizeof(uint32_t);
+    encode_fixed_32(scratch, size);
+    std::memcpy(buffer_.data() + offset_, scratch, sizeof(uint32_t));
+    offset_ += sizeof(uint32_t);
 
     ++entry_count_;
     return true;
 }
 
 SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator)
-    : comparator_(comparator), block_size_(0), compressor_id_(0), data_compressor_id_(0), data_block_size_(0),
-      valid_(true) {
+    : comparator_(comparator), block_size_(0), compressor_id_(0), valid_(true) {
     if (comparator_.compare == nullptr) { comparator_ = new_byte_wise_comparator(); }
 
     const char *p = buffer.data();
@@ -75,35 +80,41 @@ SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator)
         valid_ = false;
         return;
     }
-    if (decode_fixed_32(p) != kSummaryMagic) {
-        valid_ = false;
-        return;
-    }
-    const uint32_t format_version = decode_fixed_32(p + sizeof(uint32_t));
-    if (format_version != kSummaryFormatVersion) {
-        valid_ = false;
-        return;
-    }
-    block_size_ = decode_fixed_32(p + 2 * sizeof(uint32_t));
-    compressor_id_ = decode_fixed_32(p + 3 * sizeof(uint32_t));
-    data_compressor_id_ = decode_fixed_32(p + 4 * sizeof(uint32_t));
-    data_block_size_ = decode_fixed_32(p + 5 * sizeof(uint32_t));
-    p += kSummaryHeaderSize;
-    if (block_size_ == 0 || data_block_size_ == 0) {
+
+    uint32_t stored_crc = decode_fixed_32(p);
+    if (mask(value(p + sizeof(uint32_t), 5 * sizeof(uint32_t))) != stored_crc) {
         valid_ = false;
         return;
     }
 
+    if (std::memcmp(p + sizeof(uint32_t), kSummaryMagic, sizeof(kSummaryMagic)) != 0) {
+        valid_ = false;
+        return;
+    }
+
+    if (decode_fixed_32(p + 2 * sizeof(uint32_t)) != kSummaryFormatVersion) {
+        valid_ = false;
+        return;
+    }
+    compressor_id_ = decode_fixed_32(p + 3 * sizeof(uint32_t));
+    block_size_ = decode_fixed_32(p + 4 * sizeof(uint32_t));
+    size_t entry_count = decode_fixed_32(p + 5 * sizeof(uint32_t));
+    p += kSummaryHeaderSize;
+    if (block_size_ == 0) {
+        valid_ = false;
+        return;
+    }
+
+    entries_.reserve(entry_count);
     while (p < limit) {
-        if (static_cast<size_t>(limit - p) < kSummaryKeyLenSize) {
+        if (static_cast<size_t>(limit - p) < sizeof(uint16_t)) {
             valid_ = false;
             break;
         }
-        const uint32_t key_len = decode_fixed_32(p);
-        p += kSummaryKeyLenSize;
+        const uint16_t key_len = decode_fixed_16(p);
+        p += sizeof(uint16_t);
 
-        if (static_cast<size_t>(limit - p) <
-            static_cast<size_t>(key_len) + kSummaryOffsetSize + kSummaryCompressedSizeSize) {
+        if (static_cast<size_t>(limit - p) < static_cast<size_t>(key_len) + 2 * sizeof(uint32_t)) {
             valid_ = false;
             break;
         }
@@ -111,10 +122,10 @@ SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator)
         SummaryEntry entry;
         entry.key = std::string_view(p, key_len);
         p += key_len;
-        entry.block_offset = decode_fixed_64(p);
-        p += kSummaryOffsetSize;
-        entry.compressed_size = decode_fixed_32(p);
-        p += kSummaryCompressedSizeSize;
+        entry.block_offset = decode_fixed_32(p);
+        p += sizeof(uint32_t);
+        entry.stored_size = decode_fixed_32(p);
+        p += sizeof(uint32_t);
 
         entries_.push_back(entry);
     }
@@ -122,33 +133,31 @@ SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator)
     if (!valid_) { entries_.clear(); }
 }
 
-bool SummaryReader::seek(std::string_view target, uint64_t *block_offset) const {
-    return seek(target, block_offset, nullptr);
-}
-
-bool SummaryReader::seek(std::string_view target, uint64_t *block_offset, uint32_t *compressed_size) const {
+bool SummaryReader::seek(std::string_view target, uint64_t *block_offset, uint32_t *block_size) const {
     if (!valid_ || entries_.empty()) { return false; }
 
     const size_t lo = lower_bound(target);
-
-    if (lo == entries_.size()) {
-        // target is greater than every stored key.
-        return false;
-    }
+    if (lo == entries_.size()) { return false; }
 
     if (block_offset != nullptr) { *block_offset = entries_[lo].block_offset; }
-    if (compressed_size != nullptr) { *compressed_size = entries_[lo].compressed_size; }
+    if (block_size != nullptr) { *block_size = entries_[lo].stored_size; }
     return true;
 }
 
 size_t SummaryReader::lower_bound(std::string_view target) const {
     if (!valid_) { return entries_.size(); }
 
-    // First key >= target.
-    const auto it = std::lower_bound(
-        entries_.begin(), entries_.end(), target,
-        [this](const SummaryEntry &entry, std::string_view key) { return comparator_.compare(entry.key, key) < 0; });
-    return static_cast<size_t>(it - entries_.begin());
+    size_t lo = 0;
+    size_t hi = entries_.size();
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        if (comparator_.compare(entries_[mid].key, target) < 0) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
 }
 
 } // namespace ANCHORDB_NAMESPACE

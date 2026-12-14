@@ -13,79 +13,88 @@
 // limitations under the License.
 
 #include "sstable/filter.h"
-#include "util/coding.h"
-#include <cstring>
-
 #include "anchordb/anchordb_namespace.h"
+#include "util/coding.h"
+#include "util/crc32.h"
+#include <cstdint>
+#include <cstring>
+#include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
 FilterBuilder::FilterBuilder(const Filter &filter)
-    : filter_(filter), enabled_(filter.create_filter != nullptr && filter.name != nullptr) {}
+    : filter_(filter), enabled_(filter.create != nullptr && filter.id != 0x0) {}
 
 void FilterBuilder::add(std::string_view user_key) {
     if (!enabled_) { return; }
-    // Keys arrive in ascending order, so equal user keys are adjacent; keeping
-    // only the first of each run shrinks the filter without affecting queries.
-    if (has_last_key_ && user_key == last_key_) { return; }
+    if (user_key == last_key_) { return; }
 
     keys_.emplace_back(user_key);
     last_key_.assign(user_key);
-    has_last_key_ = true;
 }
 
-const std::string &FilterBuilder::finish() {
-    if (finished_) { return block_; }
+std::string_view FilterBuilder::finish() {
+    if (finished_) { return buffer_; }
     finished_ = true;
-    if (!enabled_) { return block_; }
+    if (!enabled_) { return buffer_; }
 
-    block_.clear();
-    block_.append(kFilterMagic, sizeof(kFilterMagic));
-
-    const char *name = filter_.name(filter_.state);
-    size_t name_len = (name != nullptr) ? std::strlen(name) : 0;
-    if (name_len > 255) { name_len = 255; }
-    block_.push_back(static_cast<char>(name_len));
-    block_.append(name, name_len);
-
-    char count_buf[sizeof(uint32_t)];
-    encode_fixed_32(count_buf, static_cast<uint32_t>(keys_.size()));
-    block_.append(count_buf, sizeof(count_buf));
+    buffer_.clear();
+    write_header_();
 
     if (!keys_.empty()) {
         std::vector<std::string_view> views(keys_.size());
         for (size_t i = 0; i < keys_.size(); ++i) { views[i] = keys_[i]; }
-        filter_.create_filter(filter_.state, views.data(), views.size(), &block_);
+        filter_.create(filter_.state, views.data(), views.size(), &buffer_);
     }
-    return block_;
+    return buffer_;
+}
+
+void FilterBuilder::write_header_() {
+    char scratch[16];
+    std::memcpy(scratch + sizeof(uint32_t), kFilterMagic, sizeof(kFilterMagic));
+    encode_fixed_32(scratch + 2 * sizeof(uint32_t), filter_.id);
+    encode_fixed_32(scratch + 3 * sizeof(uint32_t), static_cast<uint32_t>(keys_.size()));
+    uint32_t crc = mask(value(scratch + sizeof(uint32_t), 3 * sizeof(uint32_t)));
+    encode_fixed_32(scratch, crc);
+    buffer_.append(scratch);
 }
 
 FilterReader::FilterReader(const Filter &filter, std::string_view block) : filter_(filter) {
-    if (filter_.name == nullptr || filter_.key_may_match == nullptr) { return; }
-    if (block.size() < kFilterHeaderSize) { return; }
-    if (std::memcmp(block.data(), kFilterMagic, sizeof(kFilterMagic)) != 0) { return; }
+    if (filter_.id == 0x0 || filter_.key_may_match == nullptr) {
+        valid_ = false;
+        return;
+    }
+    if (block.size() < kFilterHeaderSize) {
+        valid_ = false;
+        return;
+    }
 
-    const size_t name_len = static_cast<unsigned char>(block[sizeof(kFilterMagic)]);
-    const size_t name_start = sizeof(kFilterMagic) + 1;
-    if (name_len > block.size() - name_start) { return; }
+    uint32_t stored_crc = decode_fixed_32(block.data());
+    if (mask(value(block.data() + sizeof(uint32_t), 3 * sizeof(uint32_t))) != stored_crc) {
+        valid_ = false;
+        return;
+    }
 
-    const char *expected = filter_.name(filter_.state);
-    if (expected == nullptr) { return; }
-    if (std::string_view(block.data() + name_start, name_len) != std::string_view(expected)) { return; }
+    if (std::memcmp(block.data() + sizeof(uint32_t), kFilterMagic, sizeof(kFilterMagic)) != 0) {
+        valid_ = false;
+        return;
+    }
 
-    const size_t count_offset = name_start + name_len;
-    if (block.size() - count_offset < sizeof(uint32_t)) { return; }
-    key_count_ = decode_fixed_32(block.data() + count_offset);
-    filter_data_ = block.substr(count_offset + sizeof(uint32_t));
+    uint32_t expected_filter_id = decode_fixed_32(block.data() + 2 * sizeof(uint32_t));
+    if (filter_.id != expected_filter_id) {
+        valid_ = false;
+        return;
+    }
+
+    key_count_ = decode_fixed_32(block.data() + 3 * sizeof(uint32_t));
+    filter_data_ = block.substr(kFilterHeaderSize);
     valid_ = true;
 }
 
 bool FilterReader::key_may_match(std::string_view user_key) const {
     if (!valid_) { return true; }
-    // No keys were stored, so every query is a certain miss.
     if (key_count_ == 0) { return false; }
-    // A non-empty table must have filter bytes; if not, stay conservative.
-    if (filter_data_.empty()) { return true; }
+    if (filter_data_.empty()) { return true; } // stay conservative
     return filter_.key_may_match(filter_.state, user_key, filter_data_);
 }
 

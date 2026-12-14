@@ -18,24 +18,18 @@
 #include "anchordb/comparator.h"
 #include "anchordb/iterator.h"
 #include "db/db_format.h"
-#include "file/file_meta.h"
+#include "file/util.h"
 #include "util/aligned_buffer.h"
 #include "util/coding.h"
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <sys/types.h>
 
 namespace ANCHORDB_NAMESPACE {
 
-// Default index-block segment size; the writer accepts a per-instance size.
-inline constexpr size_t kDefaultBlockSize = 4096; // 4KB
-
-// Segment sizes are rounded up to this multiple (uncompressed size only; stored
-// blocks may be compressed and unaligned).
-inline constexpr size_t kIndexBlockAlignment = kDirectIOAlignment; // 4096
-
-// Segment size bounds.  The 64KB ceiling follows from the 16-bit
-// key_local_offset that must address the whole segment.
+inline constexpr size_t kDefaultIndexBlockSize = 4096;             // 4KB
+inline constexpr size_t kIndexBlockAlignment = kDirectIoAlignment; // 4KB
 inline constexpr size_t kMinIndexBlockSize = kIndexBlockAlignment; // 4KB
 inline constexpr size_t kMaxIndexBlockSize = 64 * 1024;            // 64KB
 
@@ -49,37 +43,50 @@ inline size_t round_index_block_size(size_t block_size) noexcept {
 }
 
 // Fixed on-disk sizes of the index block layout.
-inline constexpr size_t kIndexHeaderSize = 8;
+inline constexpr size_t kIndexBlockHeaderSize = 8;
 inline constexpr size_t kIndexSlotSize = 15;
 
-// Field offsets within one forward slot.
-inline constexpr size_t kSlotKeyOffsetOff = 0;         // key_local_offset (2B)
-inline constexpr size_t kSlotTypeOff = 2;              // type (1B)
-inline constexpr size_t kSlotFileOrBlockOffsetOff = 3; // file_id / block_offset (4B)
-inline constexpr size_t kSlotSizeOff = 7;              // size (4B)
-inline constexpr size_t kSlotDataOffsetOff = 11;       // data_offset (4B)
+struct IndexValueHandle {
+  public:
+    constexpr IndexValueHandle() noexcept = default;
 
-struct ValueHandle {
-    EntryType type;
-    // Blob: vLog file id.  Inline/tombstone: absolute data-block offset in
-    // -Data.adb.
-    uint32_t file_id;
-    // Blob: absolute offset of the complete vLog record.  Inline/tombstone:
-    // offset of the record inside the uncompressed data block.
-    uint32_t data_offset;
-    // Inline/tombstone: on-disk size of the data block.  Blob: full encoded
-    // record size.
-    uint32_t size;
+    static constexpr IndexValueHandle make(EntryType type, uint32_t lane_a, uint32_t lane_b,
+                                           uint32_t record_offset) noexcept {
+        return IndexValueHandle{type, lane_a, lane_b, record_offset};
+    }
+
+    static constexpr IndexValueHandle make_inline(uint32_t block_offset, uint32_t block_size,
+                                                  uint32_t record_offset) noexcept {
+        return make(EntryType::Inline, block_offset, block_size, record_offset);
+    }
+
+    static constexpr IndexValueHandle make_blob(uint32_t file_id, uint32_t record_size,
+                                                uint32_t record_offset) noexcept {
+        return make(EntryType::Blob, file_id, record_size, record_offset);
+    }
+
+    static constexpr IndexValueHandle make_tombstone() noexcept { return make(EntryType::Tombstone, 0, 0, 0); }
+
+    constexpr EntryType type() const noexcept { return type_; }
+    constexpr uint32_t block_offset() const noexcept { return lane_a_; }
+    constexpr uint32_t block_size() const noexcept { return lane_b_; }
+    constexpr uint32_t file_id() const noexcept { return lane_a_; }
+    constexpr uint32_t record_size() const noexcept { return lane_b_; }
+    constexpr uint32_t record_offset() const noexcept { return record_offset_; }
+
+  private:
+    constexpr IndexValueHandle(EntryType type, uint32_t lane_a, uint32_t lane_b, uint32_t record_offset) noexcept
+        : type_(type), lane_a_(lane_a), lane_b_(lane_b), record_offset_(record_offset) {}
+
+    EntryType type_ = EntryType::Inline;
+    uint32_t lane_a_ = 0;
+    uint32_t lane_b_ = 0;
+    uint32_t record_offset_ = 0;
 };
 
-// Serializes an index block into a fixed-size segment; see SSTABLE_FORMAT.md
-// section 2 for the layout.
 class IndexBlockBuilder {
   public:
-    // `block_size` is clamped and aligned via round_index_block_size().
-    // `max_key_size` is capped to block_size() / 4; longer keys are rejected by
-    // add().
-    explicit IndexBlockBuilder(size_t block_size = kDefaultBlockSize, size_t max_key_size = kDefaultMaxKeySize)
+    explicit IndexBlockBuilder(size_t block_size = kDefaultIndexBlockSize, size_t max_key_size = kDefaultMaxKeySize)
         : block_size_(round_index_block_size(block_size)), requested_max_key_size_(max_key_size),
           buffer_(new char[block_size_]), free_space_boundary_(block_size_) {}
 
@@ -96,20 +103,12 @@ class IndexBlockBuilder {
         finished_ = false;
     }
 
-    // Retargets the writer for the next block.  Fails (returning false) while
-    // the current block has un-emitted entries; on success the block state is
-    // cleared.
     bool set_block_size(size_t block_size);
-
-    // Appends one entry.  False means the block is full/sealed or the key is too
-    // large; the caller must then emit this block and start a new one.
-    bool add(std::string_view key, ValueHandle handle, uint64_t timestamp);
+    bool add(std::string_view key, IndexValueHandle handle, uint64_t timestamp);
 
     bool sealed() const noexcept { return sealed_; }
     bool finished() const noexcept { return finished_; }
 
-    // Seals the block, writes the header and returns the full segment.
-    // Idempotent.
     std::string_view finish() noexcept {
         write_header();
         sealed_ = true;
@@ -117,10 +116,7 @@ class IndexBlockBuilder {
         return std::string_view(buffer_, block_size_);
     }
 
-    // Configured (and aligned) segment size in bytes.
     size_t block_size() const noexcept { return block_size_; }
-
-    // Effective key limit: the requested max_key_size capped to block_size() / 4.
     size_t max_key_size() const noexcept {
         const size_t cap = block_size_ / 4;
         return requested_max_key_size_ < cap ? requested_max_key_size_ : cap;
@@ -128,8 +124,6 @@ class IndexBlockBuilder {
 
     bool empty() const noexcept { return slot_count_ == 0; }
 
-    // Greatest key stored in this block, or empty if none.  The view points into
-    // this writer's buffer and is valid until reset()/destruction.
     std::string_view last_key() const noexcept {
         if (last_entry_offset_ < 0) { return std::string_view(); }
         const char *entry = buffer_ + last_entry_offset_;
@@ -137,54 +131,43 @@ class IndexBlockBuilder {
         return std::string_view(entry + sizeof(uint16_t), key_len);
     }
 
-    // Byte offset of the last stored entry within the segment, or -1 if empty.
-    int64_t last_entry_offset() const noexcept { return last_entry_offset_; }
+    uint32_t last_entry_offset() const noexcept { return last_entry_offset_; }
 
   private:
-    // Encodes the header.  Only valid once slot_count_ is final.
-    void write_header() noexcept;
+    void write_header() noexcept {
+        encode_fixed_32(buffer_, slot_count_);
+        encode_fixed_32(buffer_ + sizeof(uint32_t), static_cast<uint32_t>(free_space_boundary_));
+    }
 
     size_t block_size_;
     size_t requested_max_key_size_;
     char *buffer_;
     uint32_t slot_count_{0};
     size_t free_space_boundary_;
-    int64_t last_entry_offset_{-1};
+    int last_entry_offset_{-1};
     bool sealed_{false};
     bool finished_{false};
 };
 
-// Size of the iterator value() record (see SSTABLE_FORMAT.md section 2); decode
-// it with IndexBlockReader::decode_value().
+// Size of the iterator value() record (see SSTABLE_FORMAT.md)
 inline constexpr size_t kIndexValueSize =
     sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint64_t);
 
-// A fully decoded index block entry.
 struct IndexBlockEntry {
     std::string_view key;
-    ValueHandle handle;
+    IndexValueHandle handle;
     uint64_t timestamp;
 };
 
-// Parses an index block segment produced by IndexBlockBuilder.  Views point into
-// the block buffer, which must outlive the reader.
-//
-// `block_size` is clamped and aligned like the writer's (see
-// round_index_block_size); only the first `block_size` bytes are parsed.
-// valid() is false for a truncated or malformed block.
 class IndexBlockReader {
   public:
-    explicit IndexBlockReader(std::string_view block, size_t block_size = kDefaultBlockSize);
+    explicit IndexBlockReader(std::string_view block, size_t block_size = kDefaultIndexBlockSize);
 
     IndexBlockReader(const IndexBlockReader &) = delete;
     IndexBlockReader &operator=(const IndexBlockReader &) = delete;
 
     bool valid() const { return valid_; }
-
-    // Configured (and aligned) segment size this block was read with.
     size_t block_size() const { return block_size_; }
-
-    // Number of entries (slots) in the block.
     size_t size() const { return slot_count_; }
     bool empty() const { return slot_count_ == 0; }
 
@@ -192,21 +175,16 @@ class IndexBlockReader {
     // when every key is smaller.
     size_t lower_bound(std::string_view target, const Comparator &cmp) const;
 
-    // Decoded entry at index (0 <= index < size()); slots are in ascending key
-    // order.
     IndexBlockEntry entry(size_t index) const;
     std::string_view key(size_t index) const { return entry(index).key; }
-    ValueHandle handle(size_t index) const { return entry(index).handle; }
+    IndexValueHandle handle(size_t index) const { return entry(index).handle; }
     uint64_t timestamp(size_t index) const { return entry(index).timestamp; }
 
-    // Returns a heap-allocated iterator over the entries in ascending key order
-    // (caller deletes); value() is a kIndexValueSize-byte record.  This reader
-    // and its buffer must outlive the iterator.
     Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
     // Decodes an iterator value() view.  Returns false unless it is exactly
     // kIndexValueSize bytes.
-    static bool decode_value(std::string_view value, ValueHandle *handle, uint64_t *timestamp);
+    static bool decode_value(std::string_view value, IndexValueHandle *handle, uint64_t *timestamp);
 
   private:
     const char *data_;

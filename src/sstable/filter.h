@@ -42,8 +42,6 @@ class FilterBuilder {
     std::string_view finish();
 
   private:
-    void write_header_();
-
     Filter filter_;
     bool enabled_;
     std::vector<std::string> keys_;

@@ -73,8 +73,8 @@ class SummaryBuilder {
   private:
     void write_header_();
 
-    uint32_t block_size_ = 0;
-    uint32_t compressor_id_ = 0;
+    uint32_t block_size_{0};
+    uint32_t compressor_id_{0};
     size_t max_key_size_ = kDefaultMaxKeySize;
     std::string buffer_;
     size_t offset_ = kSummaryHeaderSize;

@@ -17,6 +17,7 @@
 #include "anchordb/comparator.h"
 #include "db/db_format.h"
 #include "util/coding.h"
+#include "util/crc32.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -73,7 +74,7 @@ bool IndexBlockBuilder::add(std::string_view key, IndexValueHandle handle, uint6
 
     char *slot = buffer_ + forward_end;
     encode_fixed_16(slot, static_cast<uint16_t>(new_boundary)); // key_local_offset
-    *(slot + 2) = static_cast<char>(static_cast<uint8_t>(handle.type()));
+    slot[2] = static_cast<char>(static_cast<uint8_t>(handle.type()));
     if (handle.type() == EntryType::Inline || handle.type() == EntryType::Tombstone) {
         encode_fixed_32(slot + 3, handle.block_offset());
         encode_fixed_32(slot + 7, handle.block_size());
@@ -92,8 +93,11 @@ IndexBlockReader::IndexBlockReader(std::string_view block, size_t block_size)
       valid_(false) {
     if (size_ < kIndexBlockHeaderSize || size_ < block_size_) { return; }
 
-    slot_count_ = decode_fixed_32(data_);
-    const uint32_t free_space_boundary = decode_fixed_32(data_ + sizeof(uint32_t));
+    uint32_t stored_crc = decode_fixed_32(data_);
+    if (mask(value(data_ + sizeof(uint32_t), block_size_)) != stored_crc) { return; }
+
+    slot_count_ = decode_fixed_32(data_ + sizeof(uint32_t));
+    const uint32_t free_space_boundary = decode_fixed_32(data_ + 2 * sizeof(uint32_t));
 
     const size_t slots_end = kIndexBlockHeaderSize + static_cast<size_t>(slot_count_) * kIndexSlotSize;
     if (slots_end > block_size_ || free_space_boundary > block_size_) { return; }
@@ -114,7 +118,6 @@ IndexBlockReader::IndexBlockReader(std::string_view block, size_t block_size)
         const size_t key_start = static_cast<size_t>(key_off) + sizeof(uint16_t);
         if (key_start + key_len + sizeof(uint64_t) > block_size_) { return; }
     }
-
     valid_ = true;
 }
 

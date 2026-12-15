@@ -39,52 +39,35 @@ std::string_view FilterBuilder::finish() {
     if (!enabled_) { return buffer_; }
 
     buffer_.clear();
-    write_header_();
+
+    char scratch[16] = {0};
+    std::memcpy(scratch + sizeof(uint32_t), kFilterMagic, sizeof(kFilterMagic));
+    encode_fixed_32(scratch + 2 * sizeof(uint32_t), filter_.id);
+    encode_fixed_32(scratch + 3 * sizeof(uint32_t), static_cast<uint32_t>(keys_.size()));
+    buffer_.append(scratch);
 
     if (!keys_.empty()) {
         std::vector<std::string_view> views(keys_.size());
         for (size_t i = 0; i < keys_.size(); ++i) { views[i] = keys_[i]; }
         filter_.create(filter_.state, views.data(), views.size(), &buffer_);
     }
+
+    uint32_t crc = mask(value(buffer_.data() + sizeof(uint32_t), buffer_.size()));
+    encode_fixed_32(buffer_.data(), crc);
     return buffer_;
 }
 
-void FilterBuilder::write_header_() {
-    char scratch[16];
-    std::memcpy(scratch + sizeof(uint32_t), kFilterMagic, sizeof(kFilterMagic));
-    encode_fixed_32(scratch + 2 * sizeof(uint32_t), filter_.id);
-    encode_fixed_32(scratch + 3 * sizeof(uint32_t), static_cast<uint32_t>(keys_.size()));
-    uint32_t crc = mask(value(scratch + sizeof(uint32_t), 3 * sizeof(uint32_t)));
-    encode_fixed_32(scratch, crc);
-    buffer_.append(scratch);
-}
-
-FilterReader::FilterReader(const Filter &filter, std::string_view block) : filter_(filter) {
-    if (filter_.id == 0x0 || filter_.key_may_match == nullptr) {
-        valid_ = false;
-        return;
-    }
-    if (block.size() < kFilterHeaderSize) {
-        valid_ = false;
-        return;
-    }
+FilterReader::FilterReader(const Filter &filter, std::string_view block) : filter_(filter), valid_(false) {
+    if (filter_.id == 0x0 || filter_.key_may_match == nullptr) { return; }
+    if (block.size() < kFilterHeaderSize) { return; }
 
     uint32_t stored_crc = decode_fixed_32(block.data());
-    if (mask(value(block.data() + sizeof(uint32_t), 3 * sizeof(uint32_t))) != stored_crc) {
-        valid_ = false;
-        return;
-    }
+    if (mask(value(block.data() + sizeof(uint32_t), block.size())) != stored_crc) { return; }
 
-    if (std::memcmp(block.data() + sizeof(uint32_t), kFilterMagic, sizeof(kFilterMagic)) != 0) {
-        valid_ = false;
-        return;
-    }
+    if (std::memcmp(block.data() + sizeof(uint32_t), kFilterMagic, sizeof(kFilterMagic)) != 0) { return; }
 
     uint32_t expected_filter_id = decode_fixed_32(block.data() + 2 * sizeof(uint32_t));
-    if (filter_.id != expected_filter_id) {
-        valid_ = false;
-        return;
-    }
+    if (filter_.id != expected_filter_id) { return; }
 
     key_count_ = decode_fixed_32(block.data() + 3 * sizeof(uint32_t));
     filter_data_ = block.substr(kFilterHeaderSize);

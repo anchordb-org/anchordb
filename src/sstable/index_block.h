@@ -21,6 +21,7 @@
 #include "file/util.h"
 #include "util/aligned_buffer.h"
 #include "util/coding.h"
+#include "util/crc32.h"
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
@@ -43,7 +44,7 @@ inline size_t round_index_block_size(size_t block_size) noexcept {
 }
 
 // Fixed on-disk sizes of the index block layout.
-inline constexpr size_t kIndexBlockHeaderSize = 8;
+inline constexpr size_t kIndexBlockHeaderSize = 12;
 inline constexpr size_t kIndexSlotSize = 15;
 
 struct IndexValueHandle {
@@ -135,8 +136,10 @@ class IndexBlockBuilder {
 
   private:
     void write_header() noexcept {
-        encode_fixed_32(buffer_, slot_count_);
-        encode_fixed_32(buffer_ + sizeof(uint32_t), static_cast<uint32_t>(free_space_boundary_));
+        encode_fixed_32(buffer_ + sizeof(uint32_t), slot_count_);
+        encode_fixed_32(buffer_ + 2 * sizeof(uint32_t), static_cast<uint32_t>(free_space_boundary_));
+        uint32_t crc = mask(value(buffer_ + sizeof(uint32_t), block_size_));
+        encode_fixed_32(buffer_, crc);
     }
 
     size_t block_size_;

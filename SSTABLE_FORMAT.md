@@ -147,7 +147,8 @@ these segments back-to-back from offset 0. Layout and code are in
 
 ```
  +------------------------------------------------------------+
- | Header (8B)                                                |
+ | Header (12B)                                               |
+ |   crc                 4B  crc32 over the block             |
  |   slot_count          4B  total slots in this block        |
  |   free_space_boundary 4B  first byte of the payload        |
  |                           region (grows down from the end) |
@@ -167,19 +168,20 @@ these segments back-to-back from offset 0. Layout and code are in
  +------------------------------------------------------------+
 ```
 
-### Header (8 bytes)
+### Header (12 bytes)
 
 | Offset | Width | Field                 | Description                                      |
 | ------ | ----- | --------------------- | ------------------------------------------------ |
-| 0      | 4     | `slot_count`          | Number of slots/entries in the block             |
-| 4      | 4     | `free_space_boundary` | Block-local start of the backward payload region |
+| 0      | 4     | `crc`                 | crc32 over the block                             |
+| 4      | 4     | `slot_count`          | Number of slots/entries in the block             |
+| 8      | 4     | `free_space_boundary` | Block-local start of the backward payload region |
 
 An empty block stores `free_space_boundary = block_size`.
 
 ### Forward slot (15 bytes)
 
 Slots are stored in ascending key order, immediately after the header. Slot `i`
-starts at block-local offset `8 + i * 15`.
+starts at block-local offset `12 + i * 15`.
 
 ```
  slot (15 bytes), offsets relative to the start of the slot

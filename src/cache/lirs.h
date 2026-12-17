@@ -30,9 +30,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// LIRS (Low Inter-reference Recency Set) cache.  Stack S orders blocks by
-// reuse distance and queue Q holds resident HIR blocks; LIR capacity is 95% of
-// the total.
 class LIRSCache {
   public:
     explicit LIRSCache(size_t capacity = 0, MapType t = MapType::Swiss)
@@ -42,8 +39,6 @@ class LIRSCache {
         lir_capacity_ = (capacity_ * 95) / 100;
         hir_capacity_ = capacity_ - lir_capacity_;
     }
-    // Frees every entry still held by the cache. Callers must have released
-    // all outstanding handles before destroying the cache.
     ~LIRSCache() { clear_all(); }
 
     LIRSCache(const LIRSCache &) = delete;

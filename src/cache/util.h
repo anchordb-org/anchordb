@@ -29,19 +29,17 @@ namespace ANCHORDB_NAMESPACE {
 const int kNumShardBits = 4;
 const int kNumShards = 1 << kNumShardBits;
 
-// Frees a cached value; the cache calls this once the entry is reclaimed.
 using CacheDeleter = void (*)(std::string_view key, void *value);
 
-// A key paired with its precomputed 64-bit hash, passed by value throughout the
-// cache maps and lists.
+// A key paired with its precomputed 64-bit hash.
 struct HashedKey {
     std::string_view key;
     uint64_t hash;
 };
 
-// A value replaced in place while its entry is still pinned by a Handle.  It is
-// retained until the last Handle is released so callers holding the old pointer
-// never observe freed memory.
+// A value replaced in place while its entry is still pinned by a Handle.
+// It is retained until the last Handle is released so callers holding
+// the old pointer never observe freed memory.
 struct DeferredValue {
     CacheDeleter deleter{nullptr};
     void *value{nullptr};
@@ -65,9 +63,7 @@ struct EntryBase {
     std::string_view key() const { return key_view; }
 };
 
-// Frees any values deferred while the entry was pinned.  Safe to call with an
-// empty list.  Callers invoke this only once no Handle can still reach the
-// replaced values (cache-only or fully-unreferenced entry).
+// Frees any values deferred while the entry was pinned.  Safe to call with an empty list.
 inline void flush_deferred(EntryBase *e) {
     DeferredValue *d = e->deferred;
     while (d != nullptr) {
@@ -80,8 +76,7 @@ inline void flush_deferred(EntryBase *e) {
 }
 
 // Installs a new value, preserving the previous one until it is safe to free.
-// If the entry is pinned, the old value is deferred; otherwise it is deleted
-// immediately as before.
+// If the entry is pinned, the old value is deferred; otherwise it is deleted immediately as before.
 inline void install_value(EntryBase *e, void *value, CacheDeleter deleter) {
     if (e->value != nullptr && e->deleter != nullptr) {
         if (e->refs > 1) {
@@ -100,9 +95,7 @@ inline void install_value(EntryBase *e, void *value, CacheDeleter deleter) {
 }
 
 // Allocates an entry with room for `key` appended after the object, then points
-// its `key_view` at that tail.  Returns nullptr on overflow or allocation
-// failure.  Value-initialisation applies the entry's default member
-// initialisers.
+// its `key_view` at that tail.  Returns nullptr on overflow or allocation failure.
 template <typename Entry> Entry *allocate_entry(std::string_view key) {
     if (key.size() > std::numeric_limits<size_t>::max() - sizeof(Entry)) { return nullptr; }
     void *raw = std::malloc(sizeof(Entry) + key.size());
@@ -125,24 +118,22 @@ template <typename Entry> void free_entry(Entry *e) {
 struct LRUHandle : EntryBase {};
 
 struct LIRSHandle : EntryBase {
-    bool is_resident{false}; // True if holds value & consumes charge
-    bool is_lir{false};      // True = LIR block, False = HIR block
-    bool in_stack{false};    // True if in S stack
-    bool in_hir_list{false}; // True if in Q list (resident HIRs)
+    bool is_resident{false};
+    bool is_lir{false};
+    bool in_stack{false};
+    bool in_hir_list{false};
 };
 
 struct ClockProHandle : EntryBase {
     ClockProHandle *prev{nullptr};
     ClockProHandle *next{nullptr};
 
-    bool is_resident{false}; // True if holding allocated payload
-    bool is_hot{false};      // True = Hot item, False = Cold item
-    bool ref_bit{false};     // Second-chance bit
+    bool is_resident{false};
+    bool is_hot{false};
+    bool ref_bit{false};
 };
 
 struct ARCHandle : EntryBase {
-    // Which ARC list the handle currently belongs to (T1/T2 resident, B1/B2
-    // ghost).
     enum class State : uint8_t { kT1, kT2, kB1, kB2 };
     State state{State::kT1};
 };

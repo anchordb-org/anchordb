@@ -30,9 +30,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// LRU cache.  Entries currently held by a caller live on in_use_; released
-// entries move to the lru_ list, from which the least-recently-used are evicted
-// once usage exceeds capacity.
 class LRUCache {
   public:
     explicit LRUCache(size_t capacity = 0, MapType t = MapType::Swiss)

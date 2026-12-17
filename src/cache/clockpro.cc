@@ -23,9 +23,6 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
                                       CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    // A zero-capacity cache stores nothing.  Hand back an uncached node that
-    // the caller's release() frees, matching LRU's capacity-0 behavior and
-    // avoiding a ring that can never be drained by evict().
     if (capacity_ == 0) {
         ClockProHandle *uncached = allocate_entry<ClockProHandle>(key);
         if (uncached == nullptr) { return nullptr; }
@@ -72,7 +69,6 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
         return e;
     }
 
-    // Allocate new node
     e = allocate_entry<ClockProHandle>(key);
     if (e == nullptr) { return nullptr; }
 
@@ -130,10 +126,6 @@ void ClockProCache::prune() {
 }
 
 void ClockProCache::evict() {
-    // The cold hand makes no progress when every node it visits is hot.  Bound
-    // a full traversal and then let the hot hand demote, otherwise an all-hot
-    // ring with usage_ > capacity_ would spin forever (e.g. small capacities
-    // where a single charge exceeds capacity).
     size_t steps_without_progress = 0;
     while (usage_ > capacity_ && !ring_.is_empty()) {
         const size_t before = usage_;
@@ -175,10 +167,7 @@ void ClockProCache::hand_cold_step() {
                 e->is_resident = false;
                 usage_ -= e->charge;
             } else {
-                // Remove non-resident history node completely. ring_remove()
-                // advances hand_cold_ past the freed node.  Drop the map entry
-                // first: finish_erase() frees the node, and a dangling map entry
-                // would be dereferenced by the next lookup/insert.
+                // Remove non-resident history node completely.
                 map_.remove(HashedKey{e->key(), e->hash});
                 finish_erase(e);
                 return;

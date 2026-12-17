@@ -32,8 +32,7 @@ void ARCCache::remove_ghost_(ARCHandle *e) {
     free_entry(e);
 }
 
-// Evicts one resident entry from T1 or T2 into the matching ghost list,
-// following ARC's REPLACE rule (T1 if it exceeds its target p_).
+// Evicts one resident entry from T1 or T2 into the matching ghost list
 void ARCCache::replace(const HashedKey &key, bool in_b2) {
     size_t t1_size = t1_lru_.size() + t1_in_use_.size();
     if (t1_size > 0 && ((t1_size > p_) || (in_b2 && t1_size == p_))) {
@@ -69,8 +68,6 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
     std::lock_guard<std::mutex> lock(mutex_);
     HashedKey hkey{key, hash};
 
-    // A zero-capacity cache stores nothing.  Hand back an uncached node that
-    // the caller's release() frees, matching LRU's capacity-0 behavior.
     if (capacity_ == 0) {
         ARCHandle *uncached = allocate_entry<ARCHandle>(key);
         if (uncached == nullptr) { return nullptr; }
@@ -87,8 +84,6 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
     ARCHandle *e = map_.get(hkey);
 
     if (e != nullptr && e->in_cache) {
-        // Cache Hit: Key already present in T1 or T2.  The replaced value is
-        // deferred while a Handle still pins the entry.
         usage_ -= e->charge;
         install_value(e, value, deleter);
         e->charge = charge;
@@ -97,7 +92,6 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
         return e;
     }
 
-    // Allocate new handle
     ARCHandle *handle = allocate_entry<ARCHandle>(key);
     if (handle == nullptr) { return nullptr; }
 
@@ -170,19 +164,11 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
         map_.insert(handle_key, handle);
     }
 
-    // Enforce the capacity bound.  capacity_ is measured in charge units, but
-    // the ARC bookkeeping above (l1/l2 sizes vs capacity_) compares entry
-    // counts, so large charges can overshoot.  Demote unpinned LRU entries to
-    // ghosts (following the REPLACE rule) until usage fits, mirroring LRU's
-    // post-insert eviction.  Pinned entries live on the in_use_ lists and are
-    // skipped because replace() only touches the *_lru_ lists.
     while (usage_ > capacity_) {
         size_t before = usage_;
         replace(hkey, false);
         if (usage_ >= before) {
-            // Nothing left to evict (all remaining entries are pinned or there
-            // are no resident entries); stop to avoid spinning.
-            break;
+            break; // Nothing left to evict
         }
     }
 

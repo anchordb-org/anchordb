@@ -27,8 +27,7 @@
 namespace ANCHORDB_NAMESPACE {
 
 // Key -> entry index for a cache shard, dispatching to the backend selected by
-// MapType.  This is the single place that knows the std::variant, so policies
-// call get/insert/remove directly instead of repeating std::visit.
+// MapType.
 template <typename T> class KeyIndex {
   public:
     KeyIndex() = default;

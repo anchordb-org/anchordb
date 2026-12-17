@@ -88,7 +88,6 @@ LIRSHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
         return e;
     }
 
-    // New key insertion
     e = allocate_entry<LIRSHandle>(key);
     if (e == nullptr) { return nullptr; }
 
@@ -198,13 +197,6 @@ void LIRSCache::erase(std::string_view key, uint64_t hash) {
 void LIRSCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
 
-    // Discard every entry that is not pinned by a caller handle.  refs == 1 is
-    // the cache's own reference; refs > 1 means a caller still holds a handle,
-    // so the entry must stay.  Entries live on the stack (S) and/or the HIR
-    // queue (Q), and finish_erase() unlinks from whichever lists hold them.
-    // We drain from the back of each list and stop when neither tail is
-    // reclaimable; a pinned entry at a tail therefore keeps the entries behind
-    // it resident, which is a safe (if conservative) outcome.
     while (true) {
         LIRSHandle *victim = nullptr;
         for (List<LIRSHandle *> *list : {&hir_list_, &stack_}) {
@@ -223,9 +215,6 @@ void LIRSCache::prune() {
 }
 
 void LIRSCache::clear_all() {
-    // Every tracked entry lives in the map and is referenced from stack_ and/or
-    // hir_list_; draining both lists (finish_erase unlinks from both) frees
-    // them all.
     while (!stack_.is_empty() || !hir_list_.is_empty()) {
         LIRSHandle *e = !stack_.is_empty() ? stack_.back() : hir_list_.back();
         map_.remove(HashedKey{e->key(), e->hash});

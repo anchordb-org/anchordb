@@ -30,9 +30,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// CLOCK-Pro cache.  A single circular ring holds resident and non-resident
-// entries, classified hot/cold; three hands (cold, hot, test) advance it to
-// promote, demote and evict.
 class ClockProCache {
   public:
     explicit ClockProCache(size_t capacity = 0, MapType t = MapType::Swiss)
@@ -41,8 +38,6 @@ class ClockProCache {
         // Cold capacity starts at full capacity and adapts at runtime.
         cold_capacity_ = capacity_;
     }
-    // Frees every entry still held by the cache. Callers must have released
-    // all outstanding handles before destroying the cache.
     ~ClockProCache() { prune(); }
 
     ClockProCache(const ClockProCache &) = delete;

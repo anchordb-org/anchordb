@@ -25,9 +25,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Owning, non-virtual facade over a Cache: forwards each operation and deletes
-// the wrapped cache on destruction.  Holding it by value keeps forwarding
-// inlinable, leaving one virtual dispatch per call.
 class CacheWrapper {
   public:
     explicit CacheWrapper(Cache *cache) : cache_(cache) {}
@@ -79,7 +76,7 @@ Status cache_lookup_or_open(CacheWrapper &cache, std::string_view key, Cache::Ha
                             ChargeFn &&charge, void (*deleter)(std::string_view, void *)) {
     if (pin == nullptr) { return Status::invalid_argument("cache_lookup_or_open: null pin"); }
 
-    pin->reset();
+    pin->release();
     if (value != nullptr) { *value = nullptr; }
 
     if (Cache::Handle hit = cache.lookup(key)) {

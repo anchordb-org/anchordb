@@ -36,14 +36,9 @@ LRUHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, si
         e->in_cache = true;
         usage_ += charge;
 
-        // Detach any previous entry for this key before linking the new one, so
-        // the in-use list index never holds two nodes for the same key (which
-        // would make push_front a no-op and leave the new entry untracked).
         LRUHandle *old = map_.remove(HashedKey{e->key(), e->hash});
         finish_erase(old);
 
-        // The returned handle keeps the entry in use until the caller releases
-        // it, so it starts on the in-use list.
         in_use_.push_front(HashedKey{e->key(), e->hash}, e);
         map_.insert(HashedKey{e->key(), e->hash}, e);
     }

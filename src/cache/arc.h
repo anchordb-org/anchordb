@@ -30,9 +30,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// ARC (Adaptive Replacement Cache).  Resident entries live in T1 (recent) or
-// T2 (frequent); evicted entries become "ghosts" in B1/B2 whose hit pattern
-// adapts the target size p_ of T1.
 class ARCCache {
   public:
     explicit ARCCache(size_t capacity = 0, MapType t = MapType::Swiss)
@@ -103,17 +100,15 @@ class ARCCache {
     size_t usage_;
     size_t p_; // Target size for T1
 
-    // T1: Recent entries (split into unreferenced LRU and client-referenced
-    // in_use)
+    // Recent entries
     List<ARCHandle *> t1_lru_;
     List<ARCHandle *> t1_in_use_;
 
-    // T2: Frequent entries (split into unreferenced LRU and client-referenced
-    // in_use)
+    // Frequent entries
     List<ARCHandle *> t2_lru_;
     List<ARCHandle *> t2_in_use_;
 
-    // B1 & B2: Ghost entries (metadata only, value evicted)
+    // Ghost entries (metadata only, value evicted)
     List<ARCHandle *> b1_;
     List<ARCHandle *> b2_;
 

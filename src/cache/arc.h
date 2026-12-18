@@ -14,10 +14,11 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/options.h"
-#include "cache/detail/list.h"
-#include "cache/key_index.h"
 #include "cache/util.h"
+#include "util/list.h"
+#include "util/map/map_dispatch.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -26,14 +27,12 @@
 #include <mutex>
 #include <string_view>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
 
 class ARCCache {
   public:
     explicit ARCCache(size_t capacity = 0, MapType t = MapType::Swiss)
-        : capacity_(capacity), usage_(0), p_(0), map_(capacity, t) {}
+        : capacity_(capacity), usage_(0), p_(0), entries_(capacity, t) {}
 
     ~ARCCache() { prune(); }
 
@@ -41,7 +40,7 @@ class ARCCache {
     ARCCache &operator=(const ARCCache &) = delete;
 
     ARCCache(ARCCache &&other) noexcept : capacity_(other.capacity_) {
-        other.mutex_.lock();
+        std::lock_guard<std::mutex> lock_other(other.mutex_);
         usage_ = other.usage_;
         p_ = other.p_;
         t1_lru_ = std::move(other.t1_lru_);
@@ -50,14 +49,13 @@ class ARCCache {
         t2_in_use_ = std::move(other.t2_in_use_);
         b1_ = std::move(other.b1_);
         b2_ = std::move(other.b2_);
-        map_ = std::move(other.map_);
-        other.mutex_.unlock();
+        entries_ = std::move(other.entries_);
     }
 
     ARCCache &operator=(ARCCache &&other) noexcept {
         if (this != &other) {
-            this->mutex_.lock();
-            other.mutex_.lock();
+            std::lock_guard<std::mutex> lock_this(this->mutex_);
+            std::lock_guard<std::mutex> lock_other(other.mutex_);
 
             capacity_ = other.capacity_;
             usage_ = other.usage_;
@@ -68,19 +66,16 @@ class ARCCache {
             t2_in_use_ = std::move(other.t2_in_use_);
             b1_ = std::move(other.b1_);
             b2_ = std::move(other.b2_);
-            map_ = std::move(other.map_);
-
-            this->mutex_.unlock();
-            other.mutex_.unlock();
+            entries_ = std::move(other.entries_);
         }
         return *this;
     }
 
     void set_capacity(size_t capacity) { capacity_ = capacity; }
 
-    ARCHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    ARCHandle *lookup(std::string_view key, uint64_t hash);
-    void release(ARCHandle *handle);
+    ArcHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
+    ArcHandle *get(std::string_view key, uint64_t hash);
+    void release(ArcHandle *handle);
     void erase(std::string_view key, uint64_t hash);
     void prune();
     size_t total_charge() const {
@@ -89,11 +84,11 @@ class ARCCache {
     }
 
   private:
-    bool finish_erase(ARCHandle *e);
-    void ref(ARCHandle *e);
-    void unref(ARCHandle *e);
+    bool finish_erase(ArcHandle *e);
+    void ref(ArcHandle *e);
+    void unref(ArcHandle *e);
     void replace(const HashedKey &key, bool in_b2);
-    void remove_ghost_(ARCHandle *e);
+    void remove_ghost_(ArcHandle *e);
 
     size_t capacity_;
     mutable std::mutex mutex_;
@@ -101,18 +96,18 @@ class ARCCache {
     size_t p_; // Target size for T1
 
     // Recent entries
-    List<ARCHandle *> t1_lru_;
-    List<ARCHandle *> t1_in_use_;
+    List<ArcHandle *> t1_lru_;
+    List<ArcHandle *> t1_in_use_;
 
     // Frequent entries
-    List<ARCHandle *> t2_lru_;
-    List<ARCHandle *> t2_in_use_;
+    List<ArcHandle *> t2_lru_;
+    List<ArcHandle *> t2_in_use_;
 
     // Ghost entries (metadata only, value evicted)
-    List<ARCHandle *> b1_;
-    List<ARCHandle *> b2_;
+    List<ArcHandle *> b1_;
+    List<ArcHandle *> b2_;
 
-    KeyIndex<ARCHandle *> map_;
+    MapDispatch<ArcHandle *> entries_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

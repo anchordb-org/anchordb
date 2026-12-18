@@ -25,20 +25,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Abstract in-memory block cache.
-//
-// Maps keys to caller-owned values and charges each entry against a capacity
-// limit (usually its approximate size in bytes).  The cache never touches or
-// frees values itself; it calls the `deleter` you pass in.
-//
-// Lifetimes: insert()/lookup() hand back a Handle that pins the entry.  An
-// entry can only be reclaimed once every Handle on it is gone, so don't touch
-// `value` after the handle dies.
-//
-// Thread-safety: implementations lock internally and may be shared across
-// threads, but a Handle is not thread-safe and belongs to the cache that made it.
-//
-// Get one from new_lru_cache(), new_lirs_cache(), new_clock_pro_cache() or new_arc_cache().
 class ANCHORDB_EXPORT Cache {
   public:
     Cache() = default;
@@ -48,53 +34,41 @@ class ANCHORDB_EXPORT Cache {
 
     virtual ~Cache();
 
-    // Move-only handle that keeps one entry alive.  The entry stays resident
-    // until the last Handle on it is destroyed; an empty handle means a miss or
-    // a rejected insertion.
     class Handle {
       public:
         Handle() = default;
-        Handle(Handle &&other) noexcept;
-        Handle &operator=(Handle &&other) noexcept;
         ~Handle();
 
         Handle(const Handle &) = delete;
         Handle &operator=(const Handle &) = delete;
+        Handle(Handle &&other) noexcept;
+        Handle &operator=(Handle &&other) noexcept;
 
-        // The pinned value, or nullptr when empty.
         void *value() const { return entry_ != nullptr ? cache_->value_(entry_) : nullptr; }
         explicit operator bool() const { return entry_ != nullptr; }
-
-        // Unpins the entry.  Safe on an empty handle.
         void release();
 
       private:
         friend class Cache;
         Handle(Cache *cache, void *entry) : cache_(cache), entry_(entry) {}
-
         Cache *cache_ = nullptr;
         void *entry_ = nullptr;
     };
 
-    // Inserts key -> value, charging `charge` against the capacity, and returns
-    // a handle pinning the new entry.
-    //
-    // An existing entry for `key` is replaced.  `deleter` is called with the key
-    // and value once the entry is evicted, erased or destroyed; it owns freeing
-    // `value`.
+    // Inserts key -> value, and returns a handle pinning the new entry.
+    // An existing entry for `key` is replaced.
     virtual Handle insert(std::string_view key, void *value, size_t charge,
                           void (*deleter)(std::string_view key, void *value)) = 0;
 
     // Returns a handle pinning `key`, or an empty handle on a miss.
-    virtual Handle lookup(std::string_view key) = 0;
+    virtual Handle get(std::string_view key) = 0;
 
     // Drops the mapping for `key`.  Any outstanding Handles keep the entry
     // alive until they're destroyed.
     virtual void erase(std::string_view key) = 0;
 
     // Returns a fresh id unique within this cache.  Clients sharing one cache
-    // can reserve an id and prefix it to their keys to avoid collisions.  Kept
-    // here so every cache, including subclasses, shares one counter.
+    // can reserve an id and prefix it to their keys to avoid collisions.
     uint64_t new_id() { return next_id_.fetch_add(1, std::memory_order_relaxed) + 1; }
 
     // Drops entries that aren't pinned by any handle.
@@ -137,18 +111,10 @@ inline void Cache::Handle::release() {
     entry_ = nullptr;
 }
 
-// Creates a cache with the policy chosen by `type`.  `capacity` bounds the sum
-// of entry charges; `mt` picks the index hash-map backend.  Used by the table
-// and vLog reader caches.
 ANCHORDB_EXPORT Cache *new_cache(CacheType type, size_t capacity, MapType mt);
-
-// LRU policy.  Same capacity/map args as new_cache(); see src/cache/lru.h.
 ANCHORDB_EXPORT Cache *new_lru_cache(size_t capacity, MapType mt);
-// LIRS policy, see src/cache/lirs.h.
 ANCHORDB_EXPORT Cache *new_lirs_cache(size_t capacity, MapType mt);
-// CLOCK-Pro policy, see src/cache/clock_pro.h.
 ANCHORDB_EXPORT Cache *new_clock_pro_cache(size_t capacity, MapType mt);
-// ARC policy, see src/cache/arc.h.
 ANCHORDB_EXPORT Cache *new_arc_cache(size_t capacity, MapType mt);
 
 } // namespace ANCHORDB_NAMESPACE

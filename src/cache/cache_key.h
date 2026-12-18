@@ -14,13 +14,12 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/cache.h"
 #include "util/coding.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 

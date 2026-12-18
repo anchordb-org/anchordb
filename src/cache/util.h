@@ -14,6 +14,7 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -22,24 +23,10 @@
 #include <new>
 #include <string_view>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
-
-const int kNumShardBits = 4;
-const int kNumShards = 1 << kNumShardBits;
 
 using CacheDeleter = void (*)(std::string_view key, void *value);
 
-// A key paired with its precomputed 64-bit hash.
-struct HashedKey {
-    std::string_view key;
-    uint64_t hash;
-};
-
-// A value replaced in place while its entry is still pinned by a Handle.
-// It is retained until the last Handle is released so callers holding
-// the old pointer never observe freed memory.
 struct DeferredValue {
     CacheDeleter deleter{nullptr};
     void *value{nullptr};
@@ -48,50 +35,46 @@ struct DeferredValue {
 
 // Metadata shared by every policy entry. The key itself lives in the tail of
 // the concrete entry allocation and is referenced through `key_view`.
-struct EntryBase {
+struct HandleBase {
     void *value{nullptr};
     CacheDeleter deleter{nullptr};
-
     uint32_t refs{0};
-    bool in_cache{false}; // True if referenced in map / retrievable
+    bool in_cache{false};
     size_t charge{0};
     uint64_t hash{0};
-
     DeferredValue *deferred{nullptr};
     std::string_view key_view{};
-
     std::string_view key() const { return key_view; }
 };
 
 // Frees any values deferred while the entry was pinned.  Safe to call with an empty list.
-inline void flush_deferred(EntryBase *e) {
-    DeferredValue *d = e->deferred;
+inline void flush_deferred(HandleBase *h) {
+    DeferredValue *d = h->deferred;
     while (d != nullptr) {
         DeferredValue *next = d->next;
-        if (d->deleter != nullptr) { d->deleter(e->key(), d->value); }
+        if (d->deleter != nullptr) { d->deleter(h->key(), d->value); }
         delete d;
         d = next;
     }
-    e->deferred = nullptr;
+    h->deferred = nullptr;
 }
 
 // Installs a new value, preserving the previous one until it is safe to free.
-// If the entry is pinned, the old value is deferred; otherwise it is deleted immediately as before.
-inline void install_value(EntryBase *e, void *value, CacheDeleter deleter) {
-    if (e->value != nullptr && e->deleter != nullptr) {
-        if (e->refs > 1) {
-            DeferredValue *d = new (std::nothrow) DeferredValue{e->deleter, e->value, e->deferred};
+inline void install_value(HandleBase *h, void *value, CacheDeleter deleter) {
+    if (h->value != nullptr && h->deleter != nullptr) {
+        if (h->refs > 1) {
+            DeferredValue *d = new (std::nothrow) DeferredValue{h->deleter, h->value, h->deferred};
             if (d != nullptr) {
-                e->deferred = d;
+                h->deferred = d;
             } else {
-                (*e->deleter)(e->key(), e->value);
+                (*h->deleter)(h->key(), h->value);
             }
         } else {
-            (*e->deleter)(e->key(), e->value);
+            (*h->deleter)(h->key(), h->value);
         }
     }
-    e->value = value;
-    e->deleter = deleter;
+    h->value = value;
+    h->deleter = deleter;
 }
 
 // Allocates an entry with room for `key` appended after the object, then points
@@ -115,27 +98,26 @@ template <typename Entry> void free_entry(Entry *e) {
     std::free(e);
 }
 
-struct LRUHandle : EntryBase {};
+struct LruHandle : HandleBase {};
 
-struct LIRSHandle : EntryBase {
+struct LirsHandle : HandleBase {
     bool is_resident{false};
     bool is_lir{false};
     bool in_stack{false};
     bool in_hir_list{false};
 };
 
-struct ClockProHandle : EntryBase {
+struct ClockProHandle : HandleBase {
     ClockProHandle *prev{nullptr};
     ClockProHandle *next{nullptr};
-
     bool is_resident{false};
     bool is_hot{false};
     bool ref_bit{false};
 };
 
-struct ARCHandle : EntryBase {
-    enum class State : uint8_t { kT1, kT2, kB1, kB2 };
-    State state{State::kT1};
+struct ArcHandle : HandleBase {
+    enum class State : uint8_t { T1, T2, B1, B2 };
+    State state{State::T1};
 };
 
 } // namespace ANCHORDB_NAMESPACE

@@ -14,10 +14,11 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/options.h"
-#include "cache/detail/list.h"
-#include "cache/key_index.h"
 #include "cache/util.h"
+#include "util/list.h"
+#include "util/map/map_dispatch.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -25,8 +26,6 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -67,9 +66,9 @@ class LRUCache {
 
     void set_capacity(size_t capacity) { capacity_ = capacity; }
 
-    LRUHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    LRUHandle *lookup(std::string_view key, uint64_t hash);
-    void release(LRUHandle *handle);
+    LruHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
+    LruHandle *get(std::string_view key, uint64_t hash);
+    void release(LruHandle *handle);
     void erase(std::string_view key, uint64_t hash);
     void prune();
     size_t total_charge() const {
@@ -78,17 +77,17 @@ class LRUCache {
     }
 
   private:
-    bool finish_erase(LRUHandle *e);
-    void ref(LRUHandle *e);
-    void unref(LRUHandle *e);
+    bool finish_erase(LruHandle *e);
+    void ref(LruHandle *e);
+    void unref(LruHandle *e);
 
     size_t capacity_;
     mutable std::mutex mutex_;
     size_t usage_;
 
-    List<LRUHandle *> lru_;
-    List<LRUHandle *> in_use_;
-    KeyIndex<LRUHandle *> map_;
+    List<LruHandle *> lru_;
+    List<LruHandle *> in_use_;
+    MapDispatch<LruHandle *> map_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

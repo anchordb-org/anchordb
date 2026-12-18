@@ -14,29 +14,19 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/cache.h"
 #include "anchordb/options.h"
-#include "cache/util.h"
 #include "util/hash.h"
+#include "util/utility.h"
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <vector>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
 
-// Splits one replacement policy into kNumShards shards, picking the shard
-// from the top hash bits. Each policy has to provide the same small per-shard
-// interface over its own entry type:
-//
-//   Entry *insert(std::string_view, uint64_t, void *, size_t, CacheDeleter);
-//   Entry *lookup(std::string_view, uint64_t);
-//   void   release(Entry *);
-//   void   erase(std::string_view, uint64_t);
-//   void   prune();
-//   size_t total_charge() const;
+// Splits one replacement policy into `kNumShards` shards, picking the shard from the top hash bits.
 template <typename Shard, typename Entry> class ShardedCache final : public Cache {
   public:
     explicit ShardedCache(size_t capacity, MapType t) {
@@ -54,7 +44,7 @@ template <typename Shard, typename Entry> class ShardedCache final : public Cach
         return e != nullptr ? make_handle(e) : Handle();
     }
 
-    Handle lookup(std::string_view key) override {
+    Handle get(std::string_view key) override {
         const uint64_t hash = hash_slice(key);
         Entry *e = shard_[shard_of(hash)].lookup(key, hash);
         return e != nullptr ? make_handle(e) : Handle();
@@ -81,10 +71,8 @@ template <typename Shard, typename Entry> class ShardedCache final : public Cach
         shard_[shard_of(e->hash)].release(e);
     }
 
-    void *value_(void *entry) override { return static_cast<Entry *>(entry)->value; }
-
+    void *value_(void *handle) override { return static_cast<Entry *>(handle)->value; }
     static uint64_t hash_slice(std::string_view key) { return xx_hash64(key); }
-
     static size_t shard_of(uint64_t hash) { return hash >> (64 - kNumShardBits); }
 
     std::vector<Shard> shard_;

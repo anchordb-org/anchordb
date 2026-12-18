@@ -14,10 +14,11 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/options.h"
-#include "cache/detail/ring.h"
-#include "cache/key_index.h"
 #include "cache/util.h"
+#include "ring.h"
+#include "util/map/map_dispatch.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -26,14 +27,12 @@
 #include <mutex>
 #include <string_view>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
 
 class ClockProCache {
   public:
     explicit ClockProCache(size_t capacity = 0, MapType t = MapType::Swiss)
-        : capacity_(capacity), usage_(0), hot_usage_(0), map_(capacity, t) {
+        : capacity_(capacity), usage_(0), hot_usage_(0), entries_(capacity, t) {
 
         // Cold capacity starts at full capacity and adapts at runtime.
         cold_capacity_ = capacity_;
@@ -44,7 +43,7 @@ class ClockProCache {
     ClockProCache &operator=(const ClockProCache &) = delete;
 
     ClockProCache(ClockProCache &&other) noexcept : capacity_(other.capacity_) {
-        other.mutex_.lock();
+        std::lock_guard<std::mutex> lock_other(other.mutex_);
         usage_ = other.usage_;
         hot_usage_ = other.hot_usage_;
         cold_capacity_ = other.cold_capacity_;
@@ -52,18 +51,16 @@ class ClockProCache {
         hand_cold_ = other.hand_cold_;
         hand_hot_ = other.hand_hot_;
         hand_test_ = other.hand_test_;
-        map_ = std::move(other.map_);
-
+        entries_ = std::move(other.entries_);
         other.hand_cold_ = nullptr;
         other.hand_hot_ = nullptr;
         other.hand_test_ = nullptr;
-        other.mutex_.unlock();
     }
 
     ClockProCache &operator=(ClockProCache &&other) noexcept {
         if (this != &other) {
-            this->mutex_.lock();
-            other.mutex_.lock();
+            std::lock_guard<std::mutex> lock_this(this->mutex_);
+            std::lock_guard<std::mutex> lock_other(other.mutex_);
 
             capacity_ = other.capacity_;
             usage_ = other.usage_;
@@ -73,14 +70,10 @@ class ClockProCache {
             hand_cold_ = other.hand_cold_;
             hand_hot_ = other.hand_hot_;
             hand_test_ = other.hand_test_;
-            map_ = std::move(other.map_);
-
+            entries_ = std::move(other.entries_);
             other.hand_cold_ = nullptr;
             other.hand_hot_ = nullptr;
             other.hand_test_ = nullptr;
-
-            this->mutex_.unlock();
-            other.mutex_.unlock();
         }
         return *this;
     }
@@ -91,7 +84,7 @@ class ClockProCache {
     }
 
     ClockProHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    ClockProHandle *lookup(std::string_view key, uint64_t hash);
+    ClockProHandle *get(std::string_view key, uint64_t hash);
     void release(ClockProHandle *handle);
     void erase(std::string_view key, uint64_t hash);
     void prune();
@@ -124,7 +117,7 @@ class ClockProCache {
     ClockProHandle *hand_hot_ = nullptr;
     ClockProHandle *hand_test_ = nullptr;
 
-    KeyIndex<ClockProHandle *> map_;
+    MapDispatch<ClockProHandle *> entries_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

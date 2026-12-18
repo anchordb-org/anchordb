@@ -14,10 +14,11 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/options.h"
-#include "cache/detail/list.h"
-#include "cache/key_index.h"
 #include "cache/util.h"
+#include "util/list.h"
+#include "util/map/map_dispatch.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -25,8 +26,6 @@
 #include <cstring>
 #include <mutex>
 #include <string_view>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -82,9 +81,9 @@ class LIRSCache {
         hir_capacity_ = capacity_ - lir_capacity_;
     }
 
-    LIRSHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    LIRSHandle *lookup(std::string_view key, uint64_t hash);
-    void release(LIRSHandle *handle);
+    LirsHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
+    LirsHandle *get(std::string_view key, uint64_t hash);
+    void release(LirsHandle *handle);
     void erase(std::string_view key, uint64_t hash);
     void prune();
     size_t total_charge() const {
@@ -96,9 +95,9 @@ class LIRSCache {
     void clear_all();
     void prune_stack();
     void evict();
-    void ref(LIRSHandle *e);
-    void unref(LIRSHandle *e);
-    bool finish_erase(LIRSHandle *e);
+    void ref(LirsHandle *e);
+    void unref(LirsHandle *e);
+    bool finish_erase(LirsHandle *e);
 
     size_t capacity_;
     size_t lir_capacity_;
@@ -107,10 +106,10 @@ class LIRSCache {
     size_t usage_;
     size_t lir_usage_;
 
-    List<LIRSHandle *> stack_;    // LIRS Stack S
-    List<LIRSHandle *> hir_list_; // LIRS Queue Q (resident HIR blocks)
+    List<LirsHandle *> stack_;    // LIRS Stack S
+    List<LirsHandle *> hir_list_; // LIRS Queue Q (resident HIR blocks)
 
-    KeyIndex<LIRSHandle *> map_;
+    MapDispatch<LirsHandle *> map_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

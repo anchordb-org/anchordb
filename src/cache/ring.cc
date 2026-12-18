@@ -13,29 +13,10 @@
 // limitations under the License.
 
 #include "ring.h"
+#include "anchordb/anchordb_namespace.h"
 #include <cassert>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
-
-Ring::Ring(Ring &&other) noexcept : head_(other.head_), index_map_(std::move(other.index_map_)), size_(other.size_) {
-    other.head_ = nullptr;
-    other.size_ = 0;
-}
-
-Ring &Ring::operator=(Ring &&other) noexcept {
-    if (this != &other) {
-        clear();
-        head_ = other.head_;
-        index_map_ = std::move(other.index_map_);
-        size_ = other.size_;
-
-        other.head_ = nullptr;
-        other.size_ = 0;
-    }
-    return *this;
-}
 
 void Ring::push_back(HashedKey key, ClockProHandle *handle) {
     assert(handle != nullptr);
@@ -44,8 +25,6 @@ void Ring::push_back(HashedKey key, ClockProHandle *handle) {
     if (is_empty()) {
         link_empty_(handle);
     } else {
-        // In a circular ring, insert_before(head_) appends to the back of the
-        // loop
         link_before_(head_, handle);
     }
 

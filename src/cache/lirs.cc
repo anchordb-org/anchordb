@@ -13,17 +13,17 @@
 // limitations under the License.
 
 #include "lirs.h"
-#include "sharded_cache.h"
-
 #include "anchordb/anchordb_namespace.h"
+#include "sharded_cache.h"
+#include "util/utility.h"
 
 namespace ANCHORDB_NAMESPACE {
 
-LIRSHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
+LirsHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     // Check if key already exists in cache/history
-    LIRSHandle *e = map_.get(HashedKey{key, hash});
+    LirsHandle *e = map_.get(HashedKey{key, hash});
 
     if (e != nullptr) {
         if (e->is_resident) {
@@ -59,7 +59,7 @@ LIRSHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
 
                 // Demote bottom-most LIR block to HIR to maintain balance
                 if (lir_usage_ > lir_capacity_ && !stack_.is_empty()) {
-                    LIRSHandle *bottom_lir = stack_.back();
+                    LirsHandle *bottom_lir = stack_.back();
                     assert(bottom_lir->is_lir);
                     bottom_lir->is_lir = false;
                     lir_usage_ -= bottom_lir->charge;
@@ -88,7 +88,7 @@ LIRSHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
         return e;
     }
 
-    e = allocate_entry<LIRSHandle>(key);
+    e = allocate_entry<LirsHandle>(key);
     if (e == nullptr) { return nullptr; }
 
     e->value = value;
@@ -125,9 +125,9 @@ LIRSHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
     return e;
 }
 
-LIRSHandle *LIRSCache::lookup(std::string_view key, uint64_t hash) {
+LirsHandle *LIRSCache::get(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LIRSHandle *e = map_.get(HashedKey{key, hash});
+    LirsHandle *e = map_.get(HashedKey{key, hash});
 
     if (e != nullptr && e->is_resident) {
         ref(e);
@@ -153,7 +153,7 @@ LIRSHandle *LIRSCache::lookup(std::string_view key, uint64_t hash) {
 
                 // Demote bottom-most LIR block to HIR
                 if (lir_usage_ > lir_capacity_ && !stack_.is_empty()) {
-                    LIRSHandle *bottom_lir = stack_.back();
+                    LirsHandle *bottom_lir = stack_.back();
                     assert(bottom_lir->is_lir);
                     bottom_lir->is_lir = false;
                     lir_usage_ -= bottom_lir->charge;
@@ -183,14 +183,14 @@ LIRSHandle *LIRSCache::lookup(std::string_view key, uint64_t hash) {
     return e;
 }
 
-void LIRSCache::release(LIRSHandle *handle) {
+void LIRSCache::release(LirsHandle *handle) {
     std::lock_guard<std::mutex> lock(mutex_);
     unref(handle);
 }
 
 void LIRSCache::erase(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LIRSHandle *e = map_.remove(HashedKey{key, hash});
+    LirsHandle *e = map_.remove(HashedKey{key, hash});
     finish_erase(e);
 }
 
@@ -198,10 +198,10 @@ void LIRSCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
 
     while (true) {
-        LIRSHandle *victim = nullptr;
-        for (List<LIRSHandle *> *list : {&hir_list_, &stack_}) {
+        LirsHandle *victim = nullptr;
+        for (List<LirsHandle *> *list : {&hir_list_, &stack_}) {
             if (list->is_empty()) { continue; }
-            LIRSHandle *tail = list->back();
+            LirsHandle *tail = list->back();
             if (tail->refs <= 1) {
                 victim = tail;
                 break;
@@ -216,7 +216,7 @@ void LIRSCache::prune() {
 
 void LIRSCache::clear_all() {
     while (!stack_.is_empty() || !hir_list_.is_empty()) {
-        LIRSHandle *e = !stack_.is_empty() ? stack_.back() : hir_list_.back();
+        LirsHandle *e = !stack_.is_empty() ? stack_.back() : hir_list_.back();
         map_.remove(HashedKey{e->key(), e->hash});
         finish_erase(e);
     }
@@ -224,7 +224,7 @@ void LIRSCache::clear_all() {
 
 void LIRSCache::prune_stack() {
     while (!stack_.is_empty()) {
-        LIRSHandle *bottom = stack_.back();
+        LirsHandle *bottom = stack_.back();
         if (bottom->is_lir) {
             break; // Stop at the first LIR block
         }
@@ -245,7 +245,7 @@ void LIRSCache::prune_stack() {
 
 void LIRSCache::evict() {
     while (usage_ > capacity_ && !hir_list_.is_empty()) {
-        LIRSHandle *old = hir_list_.back();
+        LirsHandle *old = hir_list_.back();
         hir_list_.pop_back();
         old->in_hir_list = false;
 
@@ -264,9 +264,9 @@ void LIRSCache::evict() {
     }
 }
 
-void LIRSCache::ref(LIRSHandle *e) { e->refs++; }
+void LIRSCache::ref(LirsHandle *e) { e->refs++; }
 
-void LIRSCache::unref(LIRSHandle *e) {
+void LIRSCache::unref(LirsHandle *e) {
     assert(e->refs > 0);
     e->refs--;
     if (e->refs == 0) {
@@ -278,7 +278,7 @@ void LIRSCache::unref(LIRSHandle *e) {
     }
 }
 
-bool LIRSCache::finish_erase(LIRSHandle *e) {
+bool LIRSCache::finish_erase(LirsHandle *e) {
     if (e != nullptr) {
         if (e->in_stack) {
             stack_.remove(HashedKey{e->key(), e->hash});
@@ -299,6 +299,6 @@ bool LIRSCache::finish_erase(LIRSHandle *e) {
     return e != nullptr;
 }
 
-Cache *new_lirs_cache(size_t capacity, MapType mt) { return new ShardedCache<LIRSCache, LIRSHandle>(capacity, mt); }
+Cache *new_lirs_cache(size_t capacity, MapType mt) { return new ShardedCache<LIRSCache, LirsHandle>(capacity, mt); }
 
 } // namespace ANCHORDB_NAMESPACE

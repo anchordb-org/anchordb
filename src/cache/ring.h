@@ -14,17 +14,15 @@
 
 #pragma once
 
-#include "cache/detail/swiss_map.h"
+#include "anchordb/anchordb_namespace.h"
 #include "cache/util.h"
+#include "util/map/swiss.h"
 #include <cassert>
 #include <cstddef>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
 
-// Intrusive circular doubly-linked list of ClockProHandle nodes, with an index
-// map giving O(1) lookup, insert and remove by key.
+// Intrusive circular doubly-linked list of ClockProHandle nodes
 class Ring {
   public:
     Ring() = default;
@@ -33,33 +31,38 @@ class Ring {
     Ring(const Ring &) = delete;
     Ring &operator=(const Ring &) = delete;
 
-    Ring(Ring &&other) noexcept;
-    Ring &operator=(Ring &&other) noexcept;
+    Ring(Ring &&other) noexcept : head_(other.head_), index_map_(std::move(other.index_map_)), size_(other.size_) {
+        other.head_ = nullptr;
+        other.size_ = 0;
+    }
+
+    Ring &operator=(Ring &&other) noexcept {
+        if (this != &other) {
+            clear();
+            head_ = other.head_;
+            index_map_ = std::move(other.index_map_);
+            size_ = other.size_;
+
+            other.head_ = nullptr;
+            other.size_ = 0;
+        }
+        return *this;
+    }
 
     bool is_empty() const { return head_ == nullptr; }
     size_t size() const { return size_; }
-
     bool contains(HashedKey key) const { return index_map_.contains(key); }
-
     ClockProHandle *get(HashedKey key) const { return index_map_.get(key); }
-
-    // Circular insertion primitives
     void push_back(HashedKey key, ClockProHandle *handle);
     void insert_before(ClockProHandle *target, ClockProHandle *handle);
     void insert_after(ClockProHandle *target, ClockProHandle *handle);
-
-    // Unlinks from circular ring and map index without freeing handle memory
     void remove(ClockProHandle *handle);
     void remove(HashedKey key);
-
     ClockProHandle *head() const { return head_; }
-
-    // Advances clock hand pointer by 1 step in O(1) time
     ClockProHandle *step(ClockProHandle *hand) const {
         if (hand == nullptr) return head_;
         return hand->next;
     }
-
     void clear();
 
   private:

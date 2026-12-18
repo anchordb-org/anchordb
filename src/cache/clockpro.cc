@@ -13,9 +13,9 @@
 // limitations under the License.
 
 #include "clockpro.h"
-#include "sharded_cache.h"
-
 #include "anchordb/anchordb_namespace.h"
+#include "sharded_cache.h"
+#include "util/utility.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -38,7 +38,7 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
         return uncached;
     }
 
-    ClockProHandle *e = map_.get(HashedKey{key, hash});
+    ClockProHandle *e = entries_.get(HashedKey{key, hash});
 
     if (e != nullptr) {
         if (e->is_resident) {
@@ -85,15 +85,15 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
     usage_ += charge;
     ring_add(e);
 
-    map_.insert(HashedKey{e->key(), e->hash}, e);
+    entries_.insert(HashedKey{e->key(), e->hash}, e);
 
     evict();
     return e;
 }
 
-ClockProHandle *ClockProCache::lookup(std::string_view key, uint64_t hash) {
+ClockProHandle *ClockProCache::get(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ClockProHandle *e = map_.get(HashedKey{key, hash});
+    ClockProHandle *e = entries_.get(HashedKey{key, hash});
 
     if (e != nullptr && e->is_resident) {
         e->ref_bit = true;
@@ -112,7 +112,7 @@ void ClockProCache::release(ClockProHandle *handle) {
 
 void ClockProCache::erase(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ClockProHandle *e = map_.remove(HashedKey{key, hash});
+    ClockProHandle *e = entries_.remove(HashedKey{key, hash});
     finish_erase(e);
 }
 
@@ -120,7 +120,7 @@ void ClockProCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
     while (!ring_.is_empty()) {
         ClockProHandle *e = ring_.head();
-        map_.remove(HashedKey{e->key(), e->hash});
+        entries_.remove(HashedKey{e->key(), e->hash});
         finish_erase(e);
     }
 }
@@ -168,7 +168,7 @@ void ClockProCache::hand_cold_step() {
                 usage_ -= e->charge;
             } else {
                 // Remove non-resident history node completely.
-                map_.remove(HashedKey{e->key(), e->hash});
+                entries_.remove(HashedKey{e->key(), e->hash});
                 finish_erase(e);
                 return;
             }
@@ -213,7 +213,7 @@ void ClockProCache::hand_test_step() {
     // re-referenced. ring_remove() advances hand_test_ past the freed node.
     if (!e->is_hot && !e->is_resident) {
         // Remove the map entry before finish_erase() frees the node.
-        map_.remove(HashedKey{e->key(), e->hash});
+        entries_.remove(HashedKey{e->key(), e->hash});
         finish_erase(e);
         return;
     }

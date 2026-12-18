@@ -13,15 +13,15 @@
 // limitations under the License.
 
 #include "lru.h"
-#include "sharded_cache.h"
-
 #include "anchordb/anchordb_namespace.h"
+#include "sharded_cache.h"
+#include "util/utility.h"
 
 namespace ANCHORDB_NAMESPACE {
 
-LRUHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
+LruHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LRUHandle *e = allocate_entry<LRUHandle>(key);
+    LruHandle *e = allocate_entry<LruHandle>(key);
     if (e == nullptr) { return nullptr; }
 
     e->value = value;
@@ -36,7 +36,7 @@ LRUHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, si
         e->in_cache = true;
         usage_ += charge;
 
-        LRUHandle *old = map_.remove(HashedKey{e->key(), e->hash});
+        LruHandle *old = map_.remove(HashedKey{e->key(), e->hash});
         finish_erase(old);
 
         in_use_.push_front(HashedKey{e->key(), e->hash}, e);
@@ -44,7 +44,7 @@ LRUHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, si
     }
 
     while (usage_ > capacity_ && !lru_.is_empty()) {
-        LRUHandle *old = lru_.back();
+        LruHandle *old = lru_.back();
         assert(old->refs == 1);
         map_.remove(HashedKey{old->key(), old->hash});
         bool erased = finish_erase(old);
@@ -54,28 +54,28 @@ LRUHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, si
     return e;
 }
 
-LRUHandle *LRUCache::lookup(std::string_view key, uint64_t hash) {
+LruHandle *LRUCache::get(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LRUHandle *e = map_.get(HashedKey{key, hash});
+    LruHandle *e = map_.get(HashedKey{key, hash});
     if (e != nullptr) { ref(e); }
     return e;
 }
 
-void LRUCache::release(LRUHandle *handle) {
+void LRUCache::release(LruHandle *handle) {
     std::lock_guard<std::mutex> lock(mutex_);
     unref(handle);
 }
 
 void LRUCache::erase(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LRUHandle *e = map_.remove(HashedKey{key, hash});
+    LruHandle *e = map_.remove(HashedKey{key, hash});
     finish_erase(e);
 }
 
 void LRUCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
     while (!lru_.is_empty()) {
-        LRUHandle *e = lru_.back();
+        LruHandle *e = lru_.back();
         assert(e->refs == 1);
         map_.remove(HashedKey{e->key(), e->hash});
         bool erased = finish_erase(e);
@@ -83,7 +83,7 @@ void LRUCache::prune() {
     }
 }
 
-void LRUCache::ref(LRUHandle *e) {
+void LRUCache::ref(LruHandle *e) {
     if (e->refs == 1 && e->in_cache) {
         lru_.remove(HashedKey{e->key(), e->hash});
         in_use_.push_front(HashedKey{e->key(), e->hash}, e);
@@ -91,7 +91,7 @@ void LRUCache::ref(LRUHandle *e) {
     e->refs++;
 }
 
-void LRUCache::unref(LRUHandle *e) {
+void LRUCache::unref(LruHandle *e) {
     assert(e->refs > 0);
     e->refs--;
     if (e->refs == 0) {
@@ -104,7 +104,7 @@ void LRUCache::unref(LRUHandle *e) {
     }
 }
 
-bool LRUCache::finish_erase(LRUHandle *e) {
+bool LRUCache::finish_erase(LruHandle *e) {
     if (e != nullptr) {
         assert(e->in_cache);
         HashedKey k{e->key(), e->hash};
@@ -120,6 +120,6 @@ bool LRUCache::finish_erase(LRUHandle *e) {
     return e != nullptr;
 }
 
-Cache *new_lru_cache(size_t capacity, MapType mt) { return new ShardedCache<LRUCache, LRUHandle>(capacity, mt); }
+Cache *new_lru_cache(size_t capacity, MapType mt) { return new ShardedCache<LRUCache, LruHandle>(capacity, mt); }
 
 } // namespace ANCHORDB_NAMESPACE

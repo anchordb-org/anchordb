@@ -13,22 +13,22 @@
 // limitations under the License.
 
 #include "arc.h"
-#include "sharded_cache.h"
-#include <string_view>
-
 #include "anchordb/anchordb_namespace.h"
+#include "sharded_cache.h"
+#include "util/utility.h"
+#include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
-void ARCCache::remove_ghost_(ARCHandle *e) {
+void ARCCache::remove_ghost_(ArcHandle *e) {
     HashedKey k{e->key(), e->hash};
-    if (e->state == ARCHandle::State::kB1) {
+    if (e->state == ArcHandle::State::B1) {
         b1_.remove(k);
-    } else if (e->state == ARCHandle::State::kB2) {
+    } else if (e->state == ArcHandle::State::B2) {
         b2_.remove(k);
     }
 
-    map_.remove(k);
+    entries_.remove(k);
     free_entry(e);
 }
 
@@ -37,12 +37,12 @@ void ARCCache::replace(const HashedKey &key, bool in_b2) {
     size_t t1_size = t1_lru_.size() + t1_in_use_.size();
     if (t1_size > 0 && ((t1_size > p_) || (in_b2 && t1_size == p_))) {
         if (!t1_lru_.is_empty()) {
-            ARCHandle *old = t1_lru_.back();
+            ArcHandle *old = t1_lru_.back();
             t1_lru_.pop_back();
 
             // Demote from T1 to B1 (Ghost list)
             old->in_cache = false;
-            old->state = ARCHandle::State::kB1;
+            old->state = ArcHandle::State::B1;
             usage_ -= old->charge;
             install_value(old, nullptr, nullptr);
 
@@ -50,12 +50,12 @@ void ARCCache::replace(const HashedKey &key, bool in_b2) {
         }
     } else {
         if (!t2_lru_.is_empty()) {
-            ARCHandle *old = t2_lru_.back();
+            ArcHandle *old = t2_lru_.back();
             t2_lru_.pop_back();
 
             // Demote from T2 to B2 (Ghost list)
             old->in_cache = false;
-            old->state = ARCHandle::State::kB2;
+            old->state = ArcHandle::State::B2;
             usage_ -= old->charge;
             install_value(old, nullptr, nullptr);
 
@@ -64,24 +64,24 @@ void ARCCache::replace(const HashedKey &key, bool in_b2) {
     }
 }
 
-ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
+ArcHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
     HashedKey hkey{key, hash};
 
     if (capacity_ == 0) {
-        ARCHandle *uncached = allocate_entry<ARCHandle>(key);
+        ArcHandle *uncached = allocate_entry<ArcHandle>(key);
         if (uncached == nullptr) { return nullptr; }
         uncached->value = value;
         uncached->deleter = deleter;
         uncached->charge = charge;
         uncached->hash = hash;
         uncached->in_cache = false;
-        uncached->state = ARCHandle::State::kT1;
+        uncached->state = ArcHandle::State::T1;
         uncached->refs = 1; // only the returned handle
         return uncached;
     }
 
-    ARCHandle *e = map_.get(hkey);
+    ArcHandle *e = entries_.get(hkey);
 
     if (e != nullptr && e->in_cache) {
         usage_ -= e->charge;
@@ -92,7 +92,7 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
         return e;
     }
 
-    ARCHandle *handle = allocate_entry<ARCHandle>(key);
+    ArcHandle *handle = allocate_entry<ArcHandle>(key);
     if (handle == nullptr) { return nullptr; }
 
     handle->value = value;
@@ -104,13 +104,13 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
 
     if (e != nullptr && !e->in_cache) {
         // Ghost Hit: Entry found in B1 or B2
-        if (e->state == ARCHandle::State::kB1) {
+        if (e->state == ArcHandle::State::B1) {
             // Adapt target size p towards T1 expansion
             size_t delta = (b1_.size() >= b2_.size()) ? 1 : b2_.size() / b1_.size();
             p_ = std::min(capacity_, p_ + delta);
             replace(hkey, false);
             remove_ghost_(e);
-        } else if (e->state == ARCHandle::State::kB2) {
+        } else if (e->state == ArcHandle::State::B2) {
             // Adapt target size p towards T2 expansion
             size_t delta = (b2_.size() >= b1_.size()) ? 1 : b1_.size() / b2_.size();
             p_ = (p_ > delta) ? p_ - delta : 0;
@@ -120,11 +120,11 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
 
         // Promoted directly to T2 upon ghost hit.  Key the lists/map by the
         // handle's own copied key, not the caller's transient view.
-        handle->state = ARCHandle::State::kT2;
+        handle->state = ArcHandle::State::T2;
         HashedKey handle_key{handle->key(), handle->hash};
         t2_in_use_.push_front(handle_key, handle);
         usage_ += charge;
-        map_.insert(handle_key, handle);
+        entries_.insert(handle_key, handle);
 
     } else {
         // Complete Cache Miss
@@ -134,21 +134,21 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
         if (l1_size == capacity_) {
             if (t1_lru_.size() + t1_in_use_.size() < capacity_) {
                 if (!b1_.is_empty()) {
-                    ARCHandle *g = b1_.back();
+                    ArcHandle *g = b1_.back();
                     remove_ghost_(g);
                 }
                 replace(hkey, false);
             } else {
                 if (!t1_lru_.is_empty()) {
-                    ARCHandle *old = t1_lru_.back();
-                    map_.remove(HashedKey{old->key(), old->hash});
+                    ArcHandle *old = t1_lru_.back();
+                    entries_.remove(HashedKey{old->key(), old->hash});
                     finish_erase(old);
                 }
             }
         } else if (l1_size < capacity_ && (l1_size + l2_size >= capacity_)) {
             if (l1_size + l2_size == 2 * capacity_) {
                 if (!b2_.is_empty()) {
-                    ARCHandle *g = b2_.back();
+                    ArcHandle *g = b2_.back();
                     remove_ghost_(g);
                 }
             }
@@ -157,11 +157,11 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
 
         // New item starts in T1.  Use the handle's copied key so the map/list
         // entries do not alias the caller's transient string_view.
-        handle->state = ARCHandle::State::kT1;
+        handle->state = ArcHandle::State::T1;
         HashedKey handle_key{handle->key(), handle->hash};
         t1_in_use_.push_front(handle_key, handle);
         usage_ += charge;
-        map_.insert(handle_key, handle);
+        entries_.insert(handle_key, handle);
     }
 
     while (usage_ > capacity_) {
@@ -175,10 +175,10 @@ ARCHandle *ARCCache::insert(std::string_view key, uint64_t hash, void *value, si
     return handle;
 }
 
-ARCHandle *ARCCache::lookup(std::string_view key, uint64_t hash) {
+ArcHandle *ARCCache::get(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
     HashedKey hkey{key, hash};
-    ARCHandle *e = map_.get(hkey);
+    ArcHandle *e = entries_.get(hkey);
 
     if (e != nullptr && e->in_cache) {
         ref(e);
@@ -188,7 +188,7 @@ ARCHandle *ARCCache::lookup(std::string_view key, uint64_t hash) {
     return e;
 }
 
-void ARCCache::release(ARCHandle *handle) {
+void ARCCache::release(ArcHandle *handle) {
     std::lock_guard<std::mutex> lock(mutex_);
     unref(handle);
 }
@@ -196,7 +196,7 @@ void ARCCache::release(ARCHandle *handle) {
 void ARCCache::erase(std::string_view key, uint64_t hash) {
     std::lock_guard<std::mutex> lock(mutex_);
     HashedKey hkey{key, hash};
-    ARCHandle *e = map_.remove(hkey);
+    ArcHandle *e = entries_.remove(hkey);
 
     if (e != nullptr) {
         if (e->in_cache) {
@@ -209,11 +209,11 @@ void ARCCache::erase(std::string_view key, uint64_t hash) {
 
 void ARCCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto purge_lru = [&](List<ARCHandle *> &lru_list) {
+    auto purge_lru = [&](List<ArcHandle *> &lru_list) {
         while (!lru_list.is_empty()) {
-            ARCHandle *e = lru_list.back();
+            ArcHandle *e = lru_list.back();
             assert(e->refs == 1);
-            map_.remove(HashedKey{e->key(), e->hash});
+            entries_.remove(HashedKey{e->key(), e->hash});
             finish_erase(e);
         }
     };
@@ -225,24 +225,24 @@ void ARCCache::prune() {
     while (!b2_.is_empty()) { remove_ghost_(b2_.back()); }
 }
 
-void ARCCache::ref(ARCHandle *e) {
+void ARCCache::ref(ArcHandle *e) {
     HashedKey k{e->key(), e->hash};
     if (e->refs == 1 && e->in_cache) {
         // Move node out of its current LRU list using state check
-        if (e->state == ARCHandle::State::kT1) {
+        if (e->state == ArcHandle::State::T1) {
             t1_lru_.remove(k);
-        } else if (e->state == ARCHandle::State::kT2) {
+        } else if (e->state == ArcHandle::State::T2) {
             t2_lru_.remove(k);
         }
 
         // Re-referenced item gets promoted/kept in T2 in-use
-        e->state = ARCHandle::State::kT2;
+        e->state = ArcHandle::State::T2;
         t2_in_use_.push_front(k, e);
     }
     e->refs++;
 }
 
-void ARCCache::unref(ARCHandle *e) {
+void ARCCache::unref(ArcHandle *e) {
     assert(e->refs > 0);
     e->refs--;
     if (e->refs == 0) {
@@ -253,26 +253,26 @@ void ARCCache::unref(ARCHandle *e) {
         flush_deferred(e);
         HashedKey k{e->key(), e->hash};
         // Move node from in-use to its corresponding LRU sub-list
-        if (e->state == ARCHandle::State::kT1) {
+        if (e->state == ArcHandle::State::T1) {
             t1_in_use_.remove(k);
             t1_lru_.push_front(k, e);
-        } else if (e->state == ARCHandle::State::kT2) {
+        } else if (e->state == ArcHandle::State::T2) {
             t2_in_use_.remove(k);
             t2_lru_.push_front(k, e);
         }
     }
 }
 
-bool ARCCache::finish_erase(ARCHandle *e) {
+bool ARCCache::finish_erase(ArcHandle *e) {
     if (e != nullptr && e->in_cache) {
         HashedKey k{e->key(), e->hash};
-        if (e->state == ARCHandle::State::kT1) {
+        if (e->state == ArcHandle::State::T1) {
             if (t1_lru_.contains(k)) {
                 t1_lru_.remove(k);
             } else {
                 t1_in_use_.remove(k);
             }
-        } else if (e->state == ARCHandle::State::kT2) {
+        } else if (e->state == ArcHandle::State::T2) {
             if (t2_lru_.contains(k)) {
                 t2_lru_.remove(k);
             } else {
@@ -288,6 +288,6 @@ bool ARCCache::finish_erase(ARCHandle *e) {
     return false;
 }
 
-Cache *new_arc_cache(size_t capacity, MapType mt) { return new ShardedCache<ARCCache, ARCHandle>(capacity, mt); }
+Cache *new_arc_cache(size_t capacity, MapType mt) { return new ShardedCache<ARCCache, ArcHandle>(capacity, mt); }
 
 } // namespace ANCHORDB_NAMESPACE

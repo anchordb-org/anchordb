@@ -13,7 +13,6 @@
 // limitations under the License.
 
 #include "anchordb/cache.h"
-
 #include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {

@@ -14,14 +14,11 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/cache.h"
-#include "anchordb/status.h"
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
-#include <utility>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -51,7 +48,7 @@ class CacheWrapper {
         return cache_->insert(key, value, charge, deleter);
     }
 
-    Cache::Handle lookup(std::string_view key) { return cache_->lookup(key); }
+    Cache::Handle get(std::string_view key) { return cache_->get(key); }
 
     void erase(std::string_view key) { cache_->erase(key); }
 
@@ -64,40 +61,5 @@ class CacheWrapper {
   private:
     Cache *cache_;
 };
-
-// Looks up `key` in `cache`; on a miss calls `open(&value)`, charges
-// `charge(value)`, and inserts the result.
-//
-// On success `*pin` owns the entry and `*value`, when non-null, points at its
-// value.  The caller supplies the deleter used by the cache (and as a defensive
-// fallback should an implementation ever decline an insertion).
-template <typename V, typename OpenFn, typename ChargeFn>
-Status cache_lookup_or_open(CacheWrapper &cache, std::string_view key, Cache::Handle *pin, V **value, OpenFn &&open,
-                            ChargeFn &&charge, void (*deleter)(std::string_view, void *)) {
-    if (pin == nullptr) { return Status::invalid_argument("cache_lookup_or_open: null pin"); }
-
-    pin->release();
-    if (value != nullptr) { *value = nullptr; }
-
-    if (Cache::Handle hit = cache.lookup(key)) {
-        *pin = std::move(hit);
-        if (value != nullptr) { *value = static_cast<V *>(pin->value()); }
-        return Status::ok();
-    }
-
-    V *opened = nullptr;
-    Status s = open(&opened);
-    if (!s.is_ok()) { return s; }
-    if (opened == nullptr) { return Status::corruption("cache_lookup_or_open: opener returned null"); }
-
-    *pin = cache.insert(key, opened, charge(opened), deleter);
-    if (!*pin) {
-        // The cache declined ownership, so free the opened value ourselves.
-        deleter(key, opened);
-        return Status::io_error("cache_lookup_or_open: insert declined");
-    }
-    if (value != nullptr) { *value = static_cast<V *>(pin->value()); }
-    return Status::ok();
-}
 
 } // namespace ANCHORDB_NAMESPACE

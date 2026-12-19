@@ -34,7 +34,7 @@ struct LruCacheTest : testing::Test {
 
     // Inserts and immediately releases, leaving the entry evictable.
     void put(adb::LRUCache &cache, const std::string &key, uint64_t hash, int charge = 10) {
-        adb::LRUHandle *h = cache.insert(make_key(key, hash).key, hash, new_value(hash), charge, TrackedValue::deleter);
+        adb::LruHandle *h = cache.insert(make_key(key, hash).key, hash, new_value(hash), charge, TrackedValue::deleter);
         ASSERT_NE(h, nullptr);
         cache.release(h);
     }
@@ -42,7 +42,7 @@ struct LruCacheTest : testing::Test {
     void put(const std::string &key, uint64_t hash, int charge = 10) { put(cache_, key, hash, charge); }
 
     bool contains(adb::LRUCache &cache, const std::string &key, uint64_t hash) {
-        adb::LRUHandle *h = cache.lookup(make_key(key, hash).key, hash);
+        adb::LruHandle *h = cache.get(make_key(key, hash).key, hash);
         if (h == nullptr) { return false; }
         cache.release(h);
         return true;
@@ -61,7 +61,7 @@ TEST_F(LruCacheTest, StartsEmpty) {
 TEST_F(LruCacheTest, InsertAndLookup) {
     put("a", 1);
 
-    adb::LRUHandle *h = cache_.lookup(make_key("a", 1).key, 1);
+    adb::LruHandle *h = cache_.get(make_key("a", 1).key, 1);
     ASSERT_NE(h, nullptr);
     EXPECT_EQ(h->charge, 10u);
     cache_.release(h);
@@ -93,7 +93,7 @@ TEST_F(LruCacheTest, ReinsertReplacesExistingValue) {
     EXPECT_EQ(cache_.total_charge(), 10u);
 }
 
-TEST_F(LruCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.lookup(make_key("other", 2).key, 2), nullptr); }
+TEST_F(LruCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.get(make_key("other", 2).key, 2), nullptr); }
 
 TEST_F(LruCacheTest, PruneDropsUnreferencedEntries) {
     put("a", 1);
@@ -107,7 +107,7 @@ TEST_F(LruCacheTest, PruneDropsUnreferencedEntries) {
 }
 
 TEST_F(LruCacheTest, PruneKeepsPinnedEntries) {
-    adb::LRUHandle *pinned = cache_.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
+    adb::LruHandle *pinned = cache_.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
     ASSERT_NE(pinned, nullptr);
 
     cache_.prune();
@@ -150,11 +150,11 @@ TEST_F(LruCacheTest, SetCapacityAllowsEviction) {
 
 TEST_F(LruCacheTest, ZeroCapacityStoresNothing) {
     adb::LRUCache cache(0);
-    adb::LRUHandle *h = cache.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
+    adb::LruHandle *h = cache.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
     ASSERT_NE(h, nullptr);
 
     EXPECT_EQ(h->refs, 1u);
-    EXPECT_EQ(cache.lookup(make_key("a", 1).key, 1), nullptr);
+    EXPECT_EQ(cache.get(make_key("a", 1).key, 1), nullptr);
     EXPECT_EQ(cache.total_charge(), 0u);
 
     // Releasing the sole handle frees the value.

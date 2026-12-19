@@ -15,6 +15,7 @@
 #pragma once
 
 #include "anchordb/anchordb_namespace.h"
+#include "util/utility.h"
 #include <cache/util.h>
 #include <cstddef>
 #include <cstdint>
@@ -28,7 +29,7 @@ namespace adb = ANCHORDB_NAMESPACE;
 // Interns every key into a process-lifetime pool so the string_view stays valid
 // even when callers pass a temporary like "k" + std::to_string(i). A deque never
 // relocates existing elements, keeping earlier views valid.
-inline adb::HashedKey make_key(std::string_view key, uint64_t hash) {
+inline adb::KeyHash make_key(std::string_view key, uint64_t hash) {
     static std::deque<std::string> pool;
     pool.emplace_back(key);
     return {pool.back(), hash};

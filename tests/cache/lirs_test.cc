@@ -32,7 +32,7 @@ struct LirsCacheTest : testing::Test {
     void *new_value(uint64_t tag) { return new TrackedValue(&live_, static_cast<int>(tag)); }
 
     void put(adb::LIRSCache &cache, const std::string &key, uint64_t hash, int charge = 10) {
-        adb::LIRSHandle *h =
+        adb::LirsHandle *h =
             cache.insert(make_key(key, hash).key, hash, new_value(hash), charge, TrackedValue::deleter);
         ASSERT_NE(h, nullptr);
         cache.release(h);
@@ -41,7 +41,7 @@ struct LirsCacheTest : testing::Test {
     void put(const std::string &key, uint64_t hash, int charge = 10) { put(cache_, key, hash, charge); }
 
     bool contains(adb::LIRSCache &cache, const std::string &key, uint64_t hash) {
-        adb::LIRSHandle *h = cache.lookup(make_key(key, hash).key, hash);
+        adb::LirsHandle *h = cache.get(make_key(key, hash).key, hash);
         if (h == nullptr) { return false; }
         cache.release(h);
         return true;
@@ -60,7 +60,7 @@ TEST_F(LirsCacheTest, StartsEmpty) {
 TEST_F(LirsCacheTest, InsertAndLookup) {
     put("a", 1);
 
-    adb::LIRSHandle *h = cache_.lookup(make_key("a", 1).key, 1);
+    adb::LirsHandle *h = cache_.get(make_key("a", 1).key, 1);
     ASSERT_NE(h, nullptr);
     EXPECT_EQ(h->charge, 10u);
     cache_.release(h);
@@ -90,7 +90,7 @@ TEST_F(LirsCacheTest, ReinsertReplacesExistingValue) {
     EXPECT_EQ(cache_.total_charge(), 10u);
 }
 
-TEST_F(LirsCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.lookup(make_key("other", 2).key, 2), nullptr); }
+TEST_F(LirsCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.get(make_key("other", 2).key, 2), nullptr); }
 
 TEST_F(LirsCacheTest, EvictsWhenOverCapacity) {
     put("a", 1);
@@ -125,7 +125,7 @@ TEST_F(LirsCacheTest, PruneDropsUnreferencedEntries) {
 }
 
 TEST_F(LirsCacheTest, PruneKeepsPinnedEntries) {
-    adb::LIRSHandle *pinned = cache_.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
+    adb::LirsHandle *pinned = cache_.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
     ASSERT_NE(pinned, nullptr);
 
     cache_.prune();
@@ -140,7 +140,7 @@ TEST_F(LirsCacheTest, ZeroCapacityUsesHistoryOnly) {
     // LIRS still keeps a non-resident history node at capacity 0, but a fresh
     // insert must not leave a resident value behind.
     adb::LIRSCache cache(0);
-    adb::LIRSHandle *h = cache.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
+    adb::LirsHandle *h = cache.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
     ASSERT_NE(h, nullptr);
     cache.release(h);
 

@@ -41,7 +41,7 @@ struct ClockProCacheTest : testing::Test {
     void put(const std::string &key, uint64_t hash, int charge = 10) { put(cache_, key, hash, charge); }
 
     bool contains(adb::ClockProCache &cache, const std::string &key, uint64_t hash) {
-        adb::ClockProHandle *h = cache.lookup(make_key(key, hash).key, hash);
+        adb::ClockProHandle *h = cache.get(make_key(key, hash).key, hash);
         if (h == nullptr) { return false; }
         cache.release(h);
         return true;
@@ -60,7 +60,7 @@ TEST_F(ClockProCacheTest, StartsEmpty) {
 TEST_F(ClockProCacheTest, InsertAndLookup) {
     put("a", 1);
 
-    adb::ClockProHandle *h = cache_.lookup(make_key("a", 1).key, 1);
+    adb::ClockProHandle *h = cache_.get(make_key("a", 1).key, 1);
     ASSERT_NE(h, nullptr);
     EXPECT_EQ(h->charge, 10u);
     cache_.release(h);
@@ -90,7 +90,7 @@ TEST_F(ClockProCacheTest, ReinsertReplacesExistingValue) {
     EXPECT_EQ(cache_.total_charge(), 10u);
 }
 
-TEST_F(ClockProCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.lookup(make_key("other", 2).key, 2), nullptr); }
+TEST_F(ClockProCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.get(make_key("other", 2).key, 2), nullptr); }
 
 TEST_F(ClockProCacheTest, EvictsWhenOverCapacity) {
     put("a", 1);
@@ -145,7 +145,7 @@ TEST_F(ClockProCacheTest, ZeroCapacityStoresNothing) {
     ASSERT_NE(h, nullptr);
 
     EXPECT_EQ(h->refs, 1u);
-    EXPECT_EQ(cache.lookup(make_key("a", 1).key, 1), nullptr);
+    EXPECT_EQ(cache.get(make_key("a", 1).key, 1), nullptr);
     EXPECT_EQ(cache.total_charge(), 0u);
 
     cache.release(h);

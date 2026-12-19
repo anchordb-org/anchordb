@@ -36,13 +36,13 @@ namespace {
 template <typename Shard> struct ShardEntry;
 
 template <> struct ShardEntry<adb::LRUCache> {
-    using type = adb::LRUHandle;
+    using type = adb::LruHandle;
 };
 template <> struct ShardEntry<adb::ARCCache> {
-    using type = adb::ARCHandle;
+    using type = adb::ArcHandle;
 };
 template <> struct ShardEntry<adb::LIRSCache> {
-    using type = adb::LIRSHandle;
+    using type = adb::LirsHandle;
 };
 template <> struct ShardEntry<adb::ClockProCache> {
     using type = adb::ClockProHandle;
@@ -72,7 +72,7 @@ template <typename Shard> struct ShardedCacheTest : testing::Test {
     }
 
     bool contains(adb::Cache &cache, const std::string &key) {
-        adb::Cache::Handle h = cache.lookup(make_key(key, 0).key);
+        adb::Cache::Handle h = cache.get(make_key(key, 0).key);
         return static_cast<bool>(h);
     }
 
@@ -102,7 +102,7 @@ TYPED_TEST(ShardedCacheTest, InsertAndLookup) {
 
     EXPECT_EQ(cache->total_charge(), 10u);
 
-    adb::Cache::Handle h = cache->lookup(make_key("a", 0).key);
+    adb::Cache::Handle h = cache->get(make_key("a", 0).key);
     ASSERT_TRUE(h);
     // The stored value survives the insert handle's scope.
     EXPECT_EQ(h.value(), inserted);
@@ -164,7 +164,7 @@ TYPED_TEST(ShardedCacheTest, HandleKeepsValueAliveWhilePinned) {
     EXPECT_FALSE(this->contains(*cache, "a"));
     EXPECT_EQ(this->live_, 1u);
 
-    pinned.reset();
+    pinned.release();
     EXPECT_EQ(this->live_, 0u);
 }
 
@@ -195,10 +195,10 @@ TYPED_TEST(ShardedCacheTest, ZeroCapacityStoresNothing) {
 
     adb::Cache::Handle h = cache->insert(make_key("a", 0).key, this->new_value(1), 10, TrackedValue::deleter);
     ASSERT_TRUE(h);
-    EXPECT_FALSE(cache->lookup(make_key("a", 0).key));
+    EXPECT_FALSE(cache->get(make_key("a", 0).key));
     EXPECT_EQ(cache->total_charge(), 0u);
 
-    h.reset();
+    h.release();
     EXPECT_EQ(this->live_, 0u);
 }
 
@@ -209,8 +209,8 @@ TYPED_TEST(ShardedCacheTest, DistinguishesByInexactHashInputs) {
     this->put(*cache, "alpha");
     this->put(*cache, "beta");
 
-    adb::Cache::Handle a = cache->lookup(make_key("alpha", 0).key);
-    adb::Cache::Handle b = cache->lookup(make_key("beta", 0).key);
+    adb::Cache::Handle a = cache->get(make_key("alpha", 0).key);
+    adb::Cache::Handle b = cache->get(make_key("beta", 0).key);
     ASSERT_TRUE(a);
     ASSERT_TRUE(b);
     EXPECT_NE(a.value(), b.value());

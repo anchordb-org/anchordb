@@ -32,7 +32,7 @@ struct ArcCacheTest : testing::Test {
     void *new_value(uint64_t tag) { return new TrackedValue(&live_, static_cast<int>(tag)); }
 
     void put(adb::ARCCache &cache, const std::string &key, uint64_t hash, int charge = 10) {
-        adb::ARCHandle *h = cache.insert(make_key(key, hash).key, hash, new_value(hash), charge, TrackedValue::deleter);
+        adb::ArcHandle *h = cache.insert(make_key(key, hash).key, hash, new_value(hash), charge, TrackedValue::deleter);
         ASSERT_NE(h, nullptr);
         cache.release(h);
     }
@@ -40,7 +40,7 @@ struct ArcCacheTest : testing::Test {
     void put(const std::string &key, uint64_t hash, int charge = 10) { put(cache_, key, hash, charge); }
 
     bool contains(adb::ARCCache &cache, const std::string &key, uint64_t hash) {
-        adb::ARCHandle *h = cache.lookup(make_key(key, hash).key, hash);
+        adb::ArcHandle *h = cache.get(make_key(key, hash).key, hash);
         if (h == nullptr) { return false; }
         cache.release(h);
         return true;
@@ -59,7 +59,7 @@ TEST_F(ArcCacheTest, StartsEmpty) {
 TEST_F(ArcCacheTest, InsertAndLookup) {
     put("a", 1);
 
-    adb::ARCHandle *h = cache_.lookup(make_key("a", 1).key, 1);
+    adb::ArcHandle *h = cache_.get(make_key("a", 1).key, 1);
     ASSERT_NE(h, nullptr);
     EXPECT_EQ(h->charge, 10u);
     cache_.release(h);
@@ -89,7 +89,7 @@ TEST_F(ArcCacheTest, ReinsertReplacesExistingValue) {
     EXPECT_EQ(cache_.total_charge(), 10u);
 }
 
-TEST_F(ArcCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.lookup(make_key("other", 2).key, 2), nullptr); }
+TEST_F(ArcCacheTest, LookupMissReturnsNull) { EXPECT_EQ(cache_.get(make_key("other", 2).key, 2), nullptr); }
 
 TEST_F(ArcCacheTest, EvictsWhenOverCapacity) {
     put("a", 1);
@@ -144,7 +144,7 @@ TEST_F(ArcCacheTest, PruneDropsUnreferencedEntries) {
 }
 
 TEST_F(ArcCacheTest, PruneKeepsPinnedEntries) {
-    adb::ARCHandle *pinned = cache_.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
+    adb::ArcHandle *pinned = cache_.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
     ASSERT_NE(pinned, nullptr);
 
     cache_.prune();
@@ -157,11 +157,11 @@ TEST_F(ArcCacheTest, PruneKeepsPinnedEntries) {
 
 TEST_F(ArcCacheTest, ZeroCapacityStoresNothing) {
     adb::ARCCache cache(0);
-    adb::ARCHandle *h = cache.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
+    adb::ArcHandle *h = cache.insert(make_key("a", 1).key, 1, new_value(1), 10, TrackedValue::deleter);
     ASSERT_NE(h, nullptr);
 
     EXPECT_EQ(h->refs, 1u);
-    EXPECT_EQ(cache.lookup(make_key("a", 1).key, 1), nullptr);
+    EXPECT_EQ(cache.get(make_key("a", 1).key, 1), nullptr);
     EXPECT_EQ(cache.total_charge(), 0u);
 
     cache.release(h);

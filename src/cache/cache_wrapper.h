@@ -25,6 +25,7 @@ namespace ANCHORDB_NAMESPACE {
 class CacheWrapper {
   public:
     explicit CacheWrapper(Cache *cache) : cache_(cache) {}
+    ~CacheWrapper() { delete cache_; }
 
     CacheWrapper(const CacheWrapper &) = delete;
     CacheWrapper &operator=(const CacheWrapper &) = delete;
@@ -39,23 +40,15 @@ class CacheWrapper {
         return *this;
     }
 
-    ~CacheWrapper() { delete cache_; }
-
     bool valid() const { return cache_ != nullptr; }
-
     Cache::Handle insert(std::string_view key, void *value, size_t charge,
                          void (*deleter)(std::string_view key, void *value)) {
         return cache_->insert(key, value, charge, deleter);
     }
-
     Cache::Handle get(std::string_view key) { return cache_->get(key); }
-
     void erase(std::string_view key) { cache_->erase(key); }
-
     uint64_t new_id() { return cache_->new_id(); }
-
     void prune() { cache_->prune(); }
-
     size_t total_charge() const { return cache_->total_charge(); }
 
   private:

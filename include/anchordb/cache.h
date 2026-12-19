@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <utility>
 
 #include "anchordb/anchordb_namespace.h"
 
@@ -37,16 +38,29 @@ class ANCHORDB_EXPORT Cache {
     class Handle {
       public:
         Handle() = default;
-        ~Handle();
+        ~Handle() { release(); }
 
         Handle(const Handle &) = delete;
         Handle &operator=(const Handle &) = delete;
-        Handle(Handle &&other) noexcept;
-        Handle &operator=(Handle &&other) noexcept;
+
+        Handle(Handle &&other) noexcept
+            : cache_(std::exchange(other.cache_, nullptr)), entry_(std::exchange(other.entry_, nullptr)) {}
+        Handle &operator=(Handle &&other) noexcept {
+            if (this != &other) {
+                release();
+                cache_ = std::exchange(other.cache_, nullptr);
+                entry_ = std::exchange(other.entry_, nullptr);
+            }
+            return *this;
+        }
 
         void *value() const { return entry_ != nullptr ? cache_->value_(entry_) : nullptr; }
         explicit operator bool() const { return entry_ != nullptr; }
-        void release();
+        void release() {
+            if (entry_ != nullptr) { cache_->release_(entry_); }
+            cache_ = nullptr;
+            entry_ = nullptr;
+        }
 
       private:
         friend class Cache;
@@ -86,30 +100,6 @@ class ANCHORDB_EXPORT Cache {
 
     std::atomic<uint64_t> next_id_{0};
 };
-
-inline Cache::Handle::Handle(Handle &&other) noexcept : cache_(other.cache_), entry_(other.entry_) {
-    other.cache_ = nullptr;
-    other.entry_ = nullptr;
-}
-
-inline Cache::Handle &Cache::Handle::operator=(Handle &&other) noexcept {
-    if (this != &other) {
-        release();
-        cache_ = other.cache_;
-        entry_ = other.entry_;
-        other.cache_ = nullptr;
-        other.entry_ = nullptr;
-    }
-    return *this;
-}
-
-inline Cache::Handle::~Handle() { release(); }
-
-inline void Cache::Handle::release() {
-    if (entry_ != nullptr) { cache_->release_(entry_); }
-    cache_ = nullptr;
-    entry_ = nullptr;
-}
 
 ANCHORDB_EXPORT Cache *new_cache(CacheType type, size_t capacity, MapType mt);
 ANCHORDB_EXPORT Cache *new_lru_cache(size_t capacity, MapType mt);

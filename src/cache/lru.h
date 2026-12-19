@@ -19,20 +19,19 @@
 #include "cache/util.h"
 #include "util/list.h"
 #include "util/map/map_dispatch.h"
+#include "util/utility.h"
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
 class LRUCache {
   public:
     explicit LRUCache(size_t capacity = 0, MapType t = MapType::Swiss)
-        : capacity_(capacity), usage_(0), map_(capacity, t) {}
+        : capacity_(capacity), usage_(0), entries_(capacity, t) {}
     ~LRUCache() { prune(); }
 
     LRUCache(const LRUCache &) = delete;
@@ -43,7 +42,7 @@ class LRUCache {
         usage_ = other.usage_;
         lru_ = std::move(other.lru_);
         in_use_ = std::move(other.in_use_);
-        map_ = std::move(other.map_);
+        entries_ = std::move(other.entries_);
         other.mutex_.unlock();
     }
 
@@ -56,7 +55,7 @@ class LRUCache {
             usage_ = other.usage_;
             lru_ = std::move(other.lru_);
             in_use_ = std::move(other.in_use_);
-            map_ = std::move(other.map_);
+            entries_ = std::move(other.entries_);
 
             this->mutex_.unlock();
             other.mutex_.unlock();
@@ -66,10 +65,10 @@ class LRUCache {
 
     void set_capacity(size_t capacity) { capacity_ = capacity; }
 
-    LruHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    LruHandle *get(std::string_view key, uint64_t hash);
+    LruHandle *insert(KeyHash hashed_key, void *value, size_t charge, CacheDeleter deleter);
+    LruHandle *get(KeyHash hashed_key);
     void release(LruHandle *handle);
-    void erase(std::string_view key, uint64_t hash);
+    void erase(KeyHash hashed_key);
     void prune();
     size_t total_charge() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -87,7 +86,7 @@ class LRUCache {
 
     List<LruHandle *> lru_;
     List<LruHandle *> in_use_;
-    MapDispatch<LruHandle *> map_;
+    MapDispatch<LruHandle *> entries_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

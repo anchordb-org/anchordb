@@ -51,13 +51,13 @@ class Ring {
 
     bool is_empty() const { return head_ == nullptr; }
     size_t size() const { return size_; }
-    bool contains(HashedKey key) const { return index_map_.contains(key); }
-    ClockProHandle *get(HashedKey key) const { return index_map_.get(key); }
-    void push_back(HashedKey key, ClockProHandle *handle);
+    bool contains(KeyHash hkey) const { return index_map_.contains(hkey); }
+    ClockProHandle *get(KeyHash hkey) const { return index_map_.get(hkey); }
+    void push_back(KeyHash hkey, ClockProHandle *handle);
     void insert_before(ClockProHandle *target, ClockProHandle *handle);
     void insert_after(ClockProHandle *target, ClockProHandle *handle);
     void remove(ClockProHandle *handle);
-    void remove(HashedKey key);
+    void remove(KeyHash hkey);
     ClockProHandle *head() const { return head_; }
     ClockProHandle *step(ClockProHandle *hand) const {
         if (hand == nullptr) return head_;

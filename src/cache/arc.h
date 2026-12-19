@@ -19,13 +19,12 @@
 #include "cache/util.h"
 #include "util/list.h"
 #include "util/map/map_dispatch.h"
+#include "util/utility.h"
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -73,10 +72,10 @@ class ARCCache {
 
     void set_capacity(size_t capacity) { capacity_ = capacity; }
 
-    ArcHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    ArcHandle *get(std::string_view key, uint64_t hash);
+    ArcHandle *insert(KeyHash hkey, void *value, size_t charge, CacheDeleter deleter);
+    ArcHandle *get(KeyHash hkey);
     void release(ArcHandle *handle);
-    void erase(std::string_view key, uint64_t hash);
+    void erase(KeyHash hkey);
     void prune();
     size_t total_charge() const {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -87,7 +86,7 @@ class ARCCache {
     bool finish_erase(ArcHandle *e);
     void ref(ArcHandle *e);
     void unref(ArcHandle *e);
-    void replace(const HashedKey &key, bool in_b2);
+    void replace(const KeyHash &key, bool in_b2);
     void remove_ghost_(ArcHandle *e);
 
     size_t capacity_;

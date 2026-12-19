@@ -19,13 +19,12 @@
 #include "cache/util.h"
 #include "ring.h"
 #include "util/map/map_dispatch.h"
+#include "util/utility.h"
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -83,10 +82,10 @@ class ClockProCache {
         cold_capacity_ = capacity_;
     }
 
-    ClockProHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    ClockProHandle *get(std::string_view key, uint64_t hash);
+    ClockProHandle *insert(KeyHash hkey, void *value, size_t charge, CacheDeleter deleter);
+    ClockProHandle *get(KeyHash hkey);
     void release(ClockProHandle *handle);
-    void erase(std::string_view key, uint64_t hash);
+    void erase(KeyHash hkey);
     void prune();
     size_t total_charge() const {
         std::lock_guard<std::mutex> lock(mutex_);

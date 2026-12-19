@@ -19,15 +19,15 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-LruHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
+LruHandle *LRUCache::insert(KeyHash hkey, void *value, size_t charge, CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LruHandle *e = allocate_entry<LruHandle>(key);
+    LruHandle *e = allocate_entry<LruHandle>(hkey.key);
     if (e == nullptr) { return nullptr; }
 
     e->value = value;
     e->deleter = deleter;
     e->charge = charge;
-    e->hash = hash;
+    e->hash = hkey.hash;
     e->in_cache = false;
     e->refs = 1; // for the returned handle
 
@@ -36,17 +36,17 @@ LruHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, si
         e->in_cache = true;
         usage_ += charge;
 
-        LruHandle *old = map_.remove(HashedKey{e->key(), e->hash});
+        LruHandle *old = entries_.remove(KeyHash{e->key(), e->hash});
         finish_erase(old);
 
-        in_use_.push_front(HashedKey{e->key(), e->hash}, e);
-        map_.insert(HashedKey{e->key(), e->hash}, e);
+        in_use_.push_front(KeyHash{e->key(), e->hash}, e);
+        entries_.insert(KeyHash{e->key(), e->hash}, e);
     }
 
     while (usage_ > capacity_ && !lru_.is_empty()) {
         LruHandle *old = lru_.back();
         assert(old->refs == 1);
-        map_.remove(HashedKey{old->key(), old->hash});
+        entries_.remove(KeyHash{old->key(), old->hash});
         bool erased = finish_erase(old);
         if (!erased) { assert(erased); }
     }
@@ -54,9 +54,9 @@ LruHandle *LRUCache::insert(std::string_view key, uint64_t hash, void *value, si
     return e;
 }
 
-LruHandle *LRUCache::get(std::string_view key, uint64_t hash) {
+LruHandle *LRUCache::get(KeyHash hkey) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LruHandle *e = map_.get(HashedKey{key, hash});
+    LruHandle *e = entries_.get(hkey);
     if (e != nullptr) { ref(e); }
     return e;
 }
@@ -66,9 +66,9 @@ void LRUCache::release(LruHandle *handle) {
     unref(handle);
 }
 
-void LRUCache::erase(std::string_view key, uint64_t hash) {
+void LRUCache::erase(KeyHash hkey) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LruHandle *e = map_.remove(HashedKey{key, hash});
+    LruHandle *e = entries_.remove(hkey);
     finish_erase(e);
 }
 
@@ -77,7 +77,7 @@ void LRUCache::prune() {
     while (!lru_.is_empty()) {
         LruHandle *e = lru_.back();
         assert(e->refs == 1);
-        map_.remove(HashedKey{e->key(), e->hash});
+        entries_.remove(KeyHash{e->key(), e->hash});
         bool erased = finish_erase(e);
         if (!erased) assert(erased);
     }
@@ -85,8 +85,8 @@ void LRUCache::prune() {
 
 void LRUCache::ref(LruHandle *e) {
     if (e->refs == 1 && e->in_cache) {
-        lru_.remove(HashedKey{e->key(), e->hash});
-        in_use_.push_front(HashedKey{e->key(), e->hash}, e);
+        lru_.remove(KeyHash{e->key(), e->hash});
+        in_use_.push_front(KeyHash{e->key(), e->hash}, e);
     }
     e->refs++;
 }
@@ -99,15 +99,15 @@ void LRUCache::unref(LruHandle *e) {
         (*e->deleter)(e->key(), e->value);
         free_entry(e);
     } else if (e->in_cache && e->refs == 1) {
-        in_use_.remove(HashedKey{e->key(), e->hash});
-        lru_.push_front(HashedKey{e->key(), e->hash}, e);
+        in_use_.remove(KeyHash{e->key(), e->hash});
+        lru_.push_front(KeyHash{e->key(), e->hash}, e);
     }
 }
 
 bool LRUCache::finish_erase(LruHandle *e) {
     if (e != nullptr) {
         assert(e->in_cache);
-        HashedKey k{e->key(), e->hash};
+        KeyHash k{e->key(), e->hash};
         if (lru_.contains(k)) {
             lru_.remove(k);
         } else {

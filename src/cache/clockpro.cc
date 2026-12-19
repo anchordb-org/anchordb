@@ -19,17 +19,16 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge,
-                                      CacheDeleter deleter) {
+ClockProHandle *ClockProCache::insert(KeyHash hkey, void *value, size_t charge, CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     if (capacity_ == 0) {
-        ClockProHandle *uncached = allocate_entry<ClockProHandle>(key);
+        ClockProHandle *uncached = allocate_entry<ClockProHandle>(hkey.key);
         if (uncached == nullptr) { return nullptr; }
         uncached->value = value;
         uncached->deleter = deleter;
         uncached->charge = charge;
-        uncached->hash = hash;
+        uncached->hash = hkey.hash;
         uncached->in_cache = false;
         uncached->is_resident = true;
         uncached->is_hot = false;
@@ -38,7 +37,7 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
         return uncached;
     }
 
-    ClockProHandle *e = entries_.get(HashedKey{key, hash});
+    ClockProHandle *e = entries_.get(hkey);
 
     if (e != nullptr) {
         if (e->is_resident) {
@@ -69,13 +68,13 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
         return e;
     }
 
-    e = allocate_entry<ClockProHandle>(key);
+    e = allocate_entry<ClockProHandle>(hkey.key);
     if (e == nullptr) { return nullptr; }
 
     e->value = value;
     e->deleter = deleter;
     e->charge = charge;
-    e->hash = hash;
+    e->hash = hkey.hash;
     e->in_cache = true;
     e->is_resident = true;
     e->is_hot = false;
@@ -85,15 +84,15 @@ ClockProHandle *ClockProCache::insert(std::string_view key, uint64_t hash, void 
     usage_ += charge;
     ring_add(e);
 
-    entries_.insert(HashedKey{e->key(), e->hash}, e);
+    entries_.insert(KeyHash{e->key(), e->hash}, e);
 
     evict();
     return e;
 }
 
-ClockProHandle *ClockProCache::get(std::string_view key, uint64_t hash) {
+ClockProHandle *ClockProCache::get(KeyHash hkey) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ClockProHandle *e = entries_.get(HashedKey{key, hash});
+    ClockProHandle *e = entries_.get(hkey);
 
     if (e != nullptr && e->is_resident) {
         e->ref_bit = true;
@@ -110,9 +109,9 @@ void ClockProCache::release(ClockProHandle *handle) {
     unref(handle);
 }
 
-void ClockProCache::erase(std::string_view key, uint64_t hash) {
+void ClockProCache::erase(KeyHash hkey) {
     std::lock_guard<std::mutex> lock(mutex_);
-    ClockProHandle *e = entries_.remove(HashedKey{key, hash});
+    ClockProHandle *e = entries_.remove(hkey);
     finish_erase(e);
 }
 
@@ -120,7 +119,7 @@ void ClockProCache::prune() {
     std::lock_guard<std::mutex> lock(mutex_);
     while (!ring_.is_empty()) {
         ClockProHandle *e = ring_.head();
-        entries_.remove(HashedKey{e->key(), e->hash});
+        entries_.remove(KeyHash{e->key(), e->hash});
         finish_erase(e);
     }
 }
@@ -168,7 +167,7 @@ void ClockProCache::hand_cold_step() {
                 usage_ -= e->charge;
             } else {
                 // Remove non-resident history node completely.
-                entries_.remove(HashedKey{e->key(), e->hash});
+                entries_.remove(KeyHash{e->key(), e->hash});
                 finish_erase(e);
                 return;
             }
@@ -213,7 +212,7 @@ void ClockProCache::hand_test_step() {
     // re-referenced. ring_remove() advances hand_test_ past the freed node.
     if (!e->is_hot && !e->is_resident) {
         // Remove the map entry before finish_erase() frees the node.
-        entries_.remove(HashedKey{e->key(), e->hash});
+        entries_.remove(KeyHash{e->key(), e->hash});
         finish_erase(e);
         return;
     }
@@ -221,7 +220,7 @@ void ClockProCache::hand_test_step() {
     hand_test_ = ring_.step(e);
 }
 
-void ClockProCache::ring_add(ClockProHandle *e) { ring_.push_back(HashedKey{e->key(), e->hash}, e); }
+void ClockProCache::ring_add(ClockProHandle *e) { ring_.push_back(KeyHash{e->key(), e->hash}, e); }
 
 void ClockProCache::ring_remove(ClockProHandle *e) {
     // Advance any hand that points at the node being unlinked so it never

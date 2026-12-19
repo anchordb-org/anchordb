@@ -19,13 +19,12 @@
 #include "cache/util.h"
 #include "util/list.h"
 #include "util/map/map_dispatch.h"
+#include "util/utility.h"
 #include <cassert>
 #include <cstddef>
-#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -81,10 +80,10 @@ class LIRSCache {
         hir_capacity_ = capacity_ - lir_capacity_;
     }
 
-    LirsHandle *insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter);
-    LirsHandle *get(std::string_view key, uint64_t hash);
+    LirsHandle *insert(KeyHash hkey, void *value, size_t charge, CacheDeleter deleter);
+    LirsHandle *get(KeyHash hkey);
     void release(LirsHandle *handle);
-    void erase(std::string_view key, uint64_t hash);
+    void erase(KeyHash hkey);
     void prune();
     size_t total_charge() const {
         std::lock_guard<std::mutex> lock(mutex_);

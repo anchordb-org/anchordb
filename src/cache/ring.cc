@@ -18,9 +18,9 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-void Ring::push_back(HashedKey key, ClockProHandle *handle) {
+void Ring::push_back(KeyHash hkey, ClockProHandle *handle) {
     assert(handle != nullptr);
-    if (contains(key)) return;
+    if (contains(hkey)) return;
 
     if (is_empty()) {
         link_empty_(handle);
@@ -29,13 +29,13 @@ void Ring::push_back(HashedKey key, ClockProHandle *handle) {
     }
 
     size_++;
-    index_map_.insert(key, handle);
+    index_map_.insert(hkey, handle);
 }
 
 void Ring::insert_before(ClockProHandle *target, ClockProHandle *handle) {
     assert(target != nullptr);
     assert(handle != nullptr);
-    HashedKey key{handle->key(), handle->hash};
+    KeyHash key{handle->key(), handle->hash};
     if (contains(key)) return;
 
     link_before_(target, handle);
@@ -46,7 +46,7 @@ void Ring::insert_before(ClockProHandle *target, ClockProHandle *handle) {
 void Ring::insert_after(ClockProHandle *target, ClockProHandle *handle) {
     assert(target != nullptr);
     assert(handle != nullptr);
-    HashedKey key{handle->key(), handle->hash};
+    KeyHash key{handle->key(), handle->hash};
     if (contains(key)) return;
 
     link_after_(target, handle);
@@ -56,15 +56,15 @@ void Ring::insert_after(ClockProHandle *target, ClockProHandle *handle) {
 
 void Ring::remove(ClockProHandle *handle) {
     if (handle == nullptr) return;
-    HashedKey key{handle->key(), handle->hash};
+    KeyHash key{handle->key(), handle->hash};
 
     unlink_(handle);
     index_map_.remove(key);
     size_--;
 }
 
-void Ring::remove(HashedKey key) {
-    ClockProHandle *target = index_map_.get(key);
+void Ring::remove(KeyHash hkey) {
+    ClockProHandle *target = index_map_.get(hkey);
     assert(target != nullptr);
     remove(target);
 }

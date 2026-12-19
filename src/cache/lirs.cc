@@ -19,11 +19,11 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-LirsHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, size_t charge, CacheDeleter deleter) {
+LirsHandle *LIRSCache::insert(KeyHash hkey, void *value, size_t charge, CacheDeleter deleter) {
     std::lock_guard<std::mutex> lock(mutex_);
 
     // Check if key already exists in cache/history
-    LirsHandle *e = map_.get(HashedKey{key, hash});
+    LirsHandle *e = map_.get(hkey);
 
     if (e != nullptr) {
         if (e->is_resident) {
@@ -41,19 +41,19 @@ LirsHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
         // Access/Promotion logic
         if (e->is_lir) {
             bool was_bottom = (!stack_.is_empty() && stack_.back() == e);
-            stack_.remove(HashedKey{e->key(), e->hash});
-            stack_.push_front(HashedKey{e->key(), e->hash}, e);
+            stack_.remove(KeyHash{e->key(), e->hash});
+            stack_.push_front(KeyHash{e->key(), e->hash}, e);
             if (was_bottom) { prune_stack(); }
         } else { // HIR block
             if (e->in_stack) {
                 // Promoted to LIR
                 e->is_lir = true;
                 lir_usage_ += e->charge;
-                stack_.remove(HashedKey{e->key(), e->hash});
-                stack_.push_front(HashedKey{e->key(), e->hash}, e);
+                stack_.remove(KeyHash{e->key(), e->hash});
+                stack_.push_front(KeyHash{e->key(), e->hash}, e);
 
                 if (e->in_hir_list) {
-                    hir_list_.remove(HashedKey{e->key(), e->hash});
+                    hir_list_.remove(KeyHash{e->key(), e->hash});
                     e->in_hir_list = false;
                 }
 
@@ -64,21 +64,21 @@ LirsHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
                     bottom_lir->is_lir = false;
                     lir_usage_ -= bottom_lir->charge;
 
-                    stack_.remove(HashedKey{bottom_lir->key(), bottom_lir->hash});
+                    stack_.remove(KeyHash{bottom_lir->key(), bottom_lir->hash});
                     bottom_lir->in_stack = false;
 
-                    hir_list_.push_front(HashedKey{bottom_lir->key(), bottom_lir->hash}, bottom_lir);
+                    hir_list_.push_front(KeyHash{bottom_lir->key(), bottom_lir->hash}, bottom_lir);
                     bottom_lir->in_hir_list = true;
 
                     prune_stack();
                 }
             } else {
                 // Remain HIR, move to top of stack and Q list
-                stack_.push_front(HashedKey{e->key(), e->hash}, e);
+                stack_.push_front(KeyHash{e->key(), e->hash}, e);
                 e->in_stack = true;
 
-                if (e->in_hir_list) { hir_list_.remove(HashedKey{e->key(), e->hash}); }
-                hir_list_.push_front(HashedKey{e->key(), e->hash}, e);
+                if (e->in_hir_list) { hir_list_.remove(KeyHash{e->key(), e->hash}); }
+                hir_list_.push_front(KeyHash{e->key(), e->hash}, e);
                 e->in_hir_list = true;
             }
         }
@@ -88,13 +88,13 @@ LirsHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
         return e;
     }
 
-    e = allocate_entry<LirsHandle>(key);
+    e = allocate_entry<LirsHandle>(hkey.key);
     if (e == nullptr) { return nullptr; }
 
     e->value = value;
     e->deleter = deleter;
     e->charge = charge;
-    e->hash = hash;
+    e->hash = hkey.hash;
     e->in_cache = true;
     e->is_resident = true;
     e->refs = 2; // 1 for caller, 1 for cache internal structure
@@ -106,36 +106,36 @@ LirsHandle *LIRSCache::insert(std::string_view key, uint64_t hash, void *value, 
         e->is_lir = true;
         lir_usage_ += charge;
         usage_ += charge;
-        stack_.push_front(HashedKey{e->key(), e->hash}, e);
+        stack_.push_front(KeyHash{e->key(), e->hash}, e);
         e->in_stack = true;
     } else {
         // Cache full/warmed up: Insert as HIR block
         e->is_lir = false;
         usage_ += charge;
-        stack_.push_front(HashedKey{e->key(), e->hash}, e);
+        stack_.push_front(KeyHash{e->key(), e->hash}, e);
         e->in_stack = true;
 
-        hir_list_.push_front(HashedKey{e->key(), e->hash}, e);
+        hir_list_.push_front(KeyHash{e->key(), e->hash}, e);
         e->in_hir_list = true;
     }
 
-    map_.insert(HashedKey{e->key(), e->hash}, e);
+    map_.insert(KeyHash{e->key(), e->hash}, e);
 
     evict();
     return e;
 }
 
-LirsHandle *LIRSCache::get(std::string_view key, uint64_t hash) {
+LirsHandle *LIRSCache::get(KeyHash hkey) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LirsHandle *e = map_.get(HashedKey{key, hash});
+    LirsHandle *e = map_.get(hkey);
 
     if (e != nullptr && e->is_resident) {
         ref(e);
 
         if (e->is_lir) {
             bool was_bottom = (!stack_.is_empty() && stack_.back() == e);
-            stack_.remove(HashedKey{e->key(), e->hash});
-            stack_.push_front(HashedKey{e->key(), e->hash}, e);
+            stack_.remove(KeyHash{e->key(), e->hash});
+            stack_.push_front(KeyHash{e->key(), e->hash}, e);
             if (was_bottom) { prune_stack(); }
         } else { // HIR block hit
             if (e->in_stack) {
@@ -143,11 +143,11 @@ LirsHandle *LIRSCache::get(std::string_view key, uint64_t hash) {
                 e->is_lir = true;
                 lir_usage_ += e->charge;
 
-                stack_.remove(HashedKey{e->key(), e->hash});
-                stack_.push_front(HashedKey{e->key(), e->hash}, e);
+                stack_.remove(KeyHash{e->key(), e->hash});
+                stack_.push_front(KeyHash{e->key(), e->hash}, e);
 
                 if (e->in_hir_list) {
-                    hir_list_.remove(HashedKey{e->key(), e->hash});
+                    hir_list_.remove(KeyHash{e->key(), e->hash});
                     e->in_hir_list = false;
                 }
 
@@ -158,21 +158,21 @@ LirsHandle *LIRSCache::get(std::string_view key, uint64_t hash) {
                     bottom_lir->is_lir = false;
                     lir_usage_ -= bottom_lir->charge;
 
-                    stack_.remove(HashedKey{bottom_lir->key(), bottom_lir->hash});
+                    stack_.remove(KeyHash{bottom_lir->key(), bottom_lir->hash});
                     bottom_lir->in_stack = false;
 
-                    hir_list_.push_front(HashedKey{bottom_lir->key(), bottom_lir->hash}, bottom_lir);
+                    hir_list_.push_front(KeyHash{bottom_lir->key(), bottom_lir->hash}, bottom_lir);
                     bottom_lir->in_hir_list = true;
 
                     prune_stack();
                 }
             } else {
                 // Non-stack HIR hit: Push to top of S and top of Q
-                stack_.push_front(HashedKey{e->key(), e->hash}, e);
+                stack_.push_front(KeyHash{e->key(), e->hash}, e);
                 e->in_stack = true;
 
-                if (e->in_hir_list) { hir_list_.remove(HashedKey{e->key(), e->hash}); }
-                hir_list_.push_front(HashedKey{e->key(), e->hash}, e);
+                if (e->in_hir_list) { hir_list_.remove(KeyHash{e->key(), e->hash}); }
+                hir_list_.push_front(KeyHash{e->key(), e->hash}, e);
                 e->in_hir_list = true;
             }
         }
@@ -188,9 +188,9 @@ void LIRSCache::release(LirsHandle *handle) {
     unref(handle);
 }
 
-void LIRSCache::erase(std::string_view key, uint64_t hash) {
+void LIRSCache::erase(KeyHash hkey) {
     std::lock_guard<std::mutex> lock(mutex_);
-    LirsHandle *e = map_.remove(HashedKey{key, hash});
+    LirsHandle *e = map_.remove(hkey);
     finish_erase(e);
 }
 
@@ -209,7 +209,7 @@ void LIRSCache::prune() {
         }
         if (victim == nullptr) { break; }
 
-        map_.remove(HashedKey{victim->key(), victim->hash});
+        map_.remove(KeyHash{victim->key(), victim->hash});
         finish_erase(victim);
     }
 }
@@ -217,7 +217,7 @@ void LIRSCache::prune() {
 void LIRSCache::clear_all() {
     while (!stack_.is_empty() || !hir_list_.is_empty()) {
         LirsHandle *e = !stack_.is_empty() ? stack_.back() : hir_list_.back();
-        map_.remove(HashedKey{e->key(), e->hash});
+        map_.remove(KeyHash{e->key(), e->hash});
         finish_erase(e);
     }
 }
@@ -236,7 +236,7 @@ void LIRSCache::prune_stack() {
         // If it's a non-resident HIR entry no longer in stack, free its history
         // handle
         if (!bottom->is_resident && !bottom->in_hir_list) {
-            map_.remove(HashedKey{bottom->key(), bottom->hash});
+            map_.remove(KeyHash{bottom->key(), bottom->hash});
             bottom->in_cache = false;
             unref(bottom);
         }
@@ -257,7 +257,7 @@ void LIRSCache::evict() {
 
         // If no longer tracked in stack, clear history record completely
         if (!old->in_stack) {
-            map_.remove(HashedKey{old->key(), old->hash});
+            map_.remove(KeyHash{old->key(), old->hash});
             old->in_cache = false;
             unref(old);
         }
@@ -281,11 +281,11 @@ void LIRSCache::unref(LirsHandle *e) {
 bool LIRSCache::finish_erase(LirsHandle *e) {
     if (e != nullptr) {
         if (e->in_stack) {
-            stack_.remove(HashedKey{e->key(), e->hash});
+            stack_.remove(KeyHash{e->key(), e->hash});
             e->in_stack = false;
         }
         if (e->in_hir_list) {
-            hir_list_.remove(HashedKey{e->key(), e->hash});
+            hir_list_.remove(KeyHash{e->key(), e->hash});
             e->in_hir_list = false;
         }
         if (e->is_resident) {

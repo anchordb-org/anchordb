@@ -40,19 +40,22 @@ template <typename Shard, typename Entry> class ShardedCache final : public Cach
     Handle insert(std::string_view key, void *value, size_t charge,
                   void (*deleter)(std::string_view key, void *value)) override {
         const uint64_t hash = hash_slice(key);
-        Entry *e = shard_[shard_of(hash)].insert(key, hash, value, charge, deleter);
+        KeyHash hkey{key, hash};
+        Entry *e = shard_[shard_of(hash)].insert(hkey, value, charge, deleter);
         return e != nullptr ? make_handle(e) : Handle();
     }
 
     Handle get(std::string_view key) override {
         const uint64_t hash = hash_slice(key);
-        Entry *e = shard_[shard_of(hash)].lookup(key, hash);
+        KeyHash hkey{key, hash};
+        Entry *e = shard_[shard_of(hash)].get(hkey);
         return e != nullptr ? make_handle(e) : Handle();
     }
 
     void erase(std::string_view key) override {
         const uint64_t hash = hash_slice(key);
-        shard_[shard_of(hash)].erase(key, hash);
+        KeyHash hkey{key, hash};
+        shard_[shard_of(hash)].erase(hkey);
     }
 
     void prune() override {

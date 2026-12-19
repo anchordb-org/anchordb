@@ -14,18 +14,15 @@
 
 #pragma once
 
-#include "util/arena.h"
+#include "anchordb/anchordb_namespace.h"
+#include "memory/arena.h"
 #include "util/random.h"
 #include <atomic>
 #include <cassert>
 #include <cstddef>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
 
-// Single-writer/multi-reader skiplist.  Nodes are arena-allocated; concurrent
-// readers are supported, but the caller must serialize writers.
 template <typename Key, class Cmp> class Skiplist {
   private:
     struct Node {
@@ -47,8 +44,6 @@ template <typename Key, class Cmp> class Skiplist {
 
     ~Skiplist() { clear_(); }
 
-    // Nodes are owned by the arena and the comparator may be non-assignable,
-    // so the list is neither copyable nor movable.
     Skiplist(const Skiplist &) = delete;
     Skiplist &operator=(const Skiplist &) = delete;
     Skiplist(Skiplist &&) = delete;
@@ -130,7 +125,6 @@ template <typename Key, class Comparator> int Skiplist<Key, Comparator>::random_
 
 template <typename Key, class Comparator> void Skiplist<Key, Comparator>::clear_() {
     if (!head_) return;
-    // Destroy nodes; their storage is owned by the arena, not freed here.
     Node *curr = head_->forward_[0].load(std::memory_order_relaxed);
     while (curr != nullptr) {
         Node *next = curr->forward_[0].load(std::memory_order_relaxed);

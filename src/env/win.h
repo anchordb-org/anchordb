@@ -14,9 +14,9 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
-#include "file/limiter.h"
 #include "file/lock_table.h"
 #include "file/util.h"
 #include "port/port.h" // IWYU pragma: keep
@@ -26,8 +26,6 @@
 #include <string>
 #include <vector>
 #include <windows.h>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -82,7 +80,6 @@ class WinEnv : public Env {
     HANDLE iocp_ = nullptr;
 
     LockTable locks_;
-    Limiter fd_limiter_;
 
     ThreadPool pool{ThreadPool::default_thread_count()};
 };

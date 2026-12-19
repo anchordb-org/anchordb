@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "env/win.h"
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
 #include "env/env_default.h"
@@ -41,8 +42,6 @@
 #include <unordered_map>
 #include <vector>
 #include <windows.h>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -89,7 +88,7 @@ Env *create_default_env() { return new WinEnv(); }
 WinEnv::WinEnv() : WinEnv(1024, false, kDirectIoAlignment) {}
 
 WinEnv::WinEnv(int max_open_files, bool direct_io, size_t io_alignment)
-    : direct_io_(direct_io), io_alignment_(io_alignment), env_id_(next_env_id()), fd_limiter_(max_open_files) {
+    : direct_io_(direct_io), io_alignment_(io_alignment), env_id_(next_env_id()) {
 #if HAS_IOCP
     iocp_ = ::CreateIoCompletionPort(INVALID_HANDLE_VALUE, nullptr, 0, 0);
     if (iocp_ == nullptr) {
@@ -130,16 +129,13 @@ Status WinEnv::new_seq_file(const std::string &filename, SeqFile **result, size_
 Status WinEnv::new_rand_file(const std::string &filename, RandFile **result) {
     HANDLE handle = INVALID_HANDLE_VALUE;
 
-    if (fd_limiter_.acquire()) {
-        handle = open_read_handle(filename, direct_io_);
-        if (handle == INVALID_HANDLE_VALUE) {
-            const DWORD err = ::GetLastError();
-            fd_limiter_.release();
-            return win_error(filename, err);
-        }
+    handle = open_read_handle(filename, direct_io_);
+    if (handle == INVALID_HANDLE_VALUE) {
+        const DWORD err = ::GetLastError();
+        return win_error(filename, err);
     }
 
-    *result = new WindowsRandFile(filename, handle, &fd_limiter_, this, direct_io_, io_alignment_);
+    *result = new WindowsRandFile(filename, handle, this, direct_io_, io_alignment_);
     return Status::ok();
 }
 

@@ -14,9 +14,9 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
-#include "file/limiter.h"
 #include "file/lock_table.h"
 #include "file/util.h"
 #include "port/port.h" // IWYU pragma: keep
@@ -31,8 +31,6 @@
 #include <sys/types.h>
 #include <unistd.h>
 #include <vector>
-
-#include "anchordb/anchordb_namespace.h"
 
 struct io_uring;
 
@@ -94,7 +92,6 @@ class PosixEnv : public Env {
     Status ring_status_;
 
     LockTable locks_;
-    Limiter fd_limiter_;
 
     struct io_uring *default_ring_ = nullptr;
     bool default_ring_valid_{false};

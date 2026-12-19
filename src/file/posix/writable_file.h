@@ -19,8 +19,8 @@
 #include "anchordb/status.h"
 #include "file/filename.h"
 #include "file/util.h"
+#include "memory/aligned_buffer.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util/aligned_buffer.h"
 #include <cstdint>
 
 namespace ANCHORDB_NAMESPACE {

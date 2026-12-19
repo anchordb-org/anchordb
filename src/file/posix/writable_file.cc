@@ -67,8 +67,6 @@ Status PosixWritableFile::close() {
     }
 
     if (fd_ >= 0) {
-        // Mark the fd closed before the syscall so a second close() from the
-        // destructor can't close a reused fd.
         const int fd = fd_;
         fd_ = -1;
         if (::close(fd) < 0 && s.is_ok()) { s = posix_error(filename_, errno); }
@@ -93,16 +91,16 @@ Status PosixWritableFile::flush_buffer() {
     const size_t logical_bytes = buf_.current_size();
 
     if (!direct_io_) {
-        Status s = write_at_(buf_.data(), logical_bytes, buf_offset_);
+        Status s = write_at_(reinterpret_cast<char *>(buf_.data()), logical_bytes, buf_offset_);
         if (!s.is_ok()) return s;
         buf_.clear();
         buf_offset_ = filesize_;
         return Status::ok();
     }
 
-    // O_DIRECT needs an aligned offset and length. An unaligned starting offset
-    // (appending to an existing file) is handled with read-modify-write.
-    const char *written = buf_.data();
+    // O_DIRECT needs an aligned offset and length. An unaligned starting offset (appending to an existing file)
+    // is handled with read-modify-write.
+    const char *written = reinterpret_cast<const char *>(buf_.data());
     uint64_t write_offset = buf_offset_;
     size_t write_len = logical_bytes;
     AlignedBuffer lead_block;
@@ -114,25 +112,27 @@ Status PosixWritableFile::flush_buffer() {
 
         lead_block = AlignedBuffer(total, kDirectIoAlignment);
         if (!lead_block.is_allocated()) {
-            return Status::io_error(std::string_view("Failed to allocate aligned buffer for O_DIRECT write"));
+            return Status::io_error(
+                std::string_view("PosixWritableFile: failed to allocate aligned buffer for O_DIRECT write"));
         }
 
         size_t got = 0;
-        Status s = detail::pread(filename_, fd_, lead_block.data(), total, aligned_start, &got);
+        Status s =
+            detail::pread(filename_, fd_, reinterpret_cast<char *>(lead_block.data()), total, aligned_start, &got);
         if (!s.is_ok()) return s;
         if (got < total) { std::memset(lead_block.data() + got, 0, total - got); }
         std::memcpy(lead_block.data() + leading, buf_.data(), logical_bytes);
         std::memset(lead_block.data() + leading + logical_bytes, 0, total - leading - logical_bytes);
 
-        s = write_at_(lead_block.data(), total, aligned_start);
+        s = write_at_(reinterpret_cast<char *>(lead_block.data()), total, aligned_start);
         if (!s.is_ok()) return s;
-        written = lead_block.data() + leading;
+        written = reinterpret_cast<char *>(lead_block.data()) + leading;
         write_offset = aligned_start;
         write_len = total;
     } else {
         const size_t padded = static_cast<size_t>(align_up(logical_bytes));
         std::memset(buf_.data() + logical_bytes, 0, padded - logical_bytes);
-        Status s = write_at_(buf_.data(), padded, buf_offset_);
+        Status s = write_at_(reinterpret_cast<char *>(buf_.data()), padded, buf_offset_);
         if (!s.is_ok()) return s;
         write_len = padded;
     }

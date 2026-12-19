@@ -13,6 +13,7 @@
 // limitations under the License.
 
 #include "env/posix.h"
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
 #include "env/env_default.h"
@@ -36,8 +37,6 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -65,8 +64,7 @@ Env *create_default_env() { return new PosixEnv(); }
 PosixEnv::PosixEnv() : PosixEnv(1024, 256, false, kDirectIoAlignment) {}
 
 PosixEnv::PosixEnv(int max_open_files, uint32_t ring_entries, bool direct_io, size_t io_alignment)
-    : direct_io_(direct_io), io_alignment_(io_alignment), ring_entries_(ring_entries), env_id_(next_env_id()),
-      fd_limiter_(max_open_files) {
+    : direct_io_(direct_io), io_alignment_(io_alignment), ring_entries_(ring_entries), env_id_(next_env_id()) {
 #if defined(__linux__) && HAS_IO_URING
     default_ring_ = new struct io_uring();
     int ret = io_uring_queue_init(ring_entries, default_ring_, 0);
@@ -139,19 +137,16 @@ Status PosixEnv::new_seq_file(const std::string &filename, SeqFile **result, siz
 Status PosixEnv::new_rand_file(const std::string &filename, RandFile **result) {
     int fd = -1;
 
-    if (fd_limiter_.acquire()) {
-        int flags = O_RDONLY | kOpenBaseFlags;
-        if (direct_io_) { flags |= O_DIRECT; }
+    int flags = O_RDONLY | kOpenBaseFlags;
+    if (direct_io_) { flags |= O_DIRECT; }
 
-        fd = ::open(filename.c_str(), flags, 0644);
-        if (fd < 0) {
-            int err = errno;
-            fd_limiter_.release();
-            return posix_error(filename, err);
-        }
+    fd = ::open(filename.c_str(), flags, 0644);
+    if (fd < 0) {
+        int err = errno;
+        return posix_error(filename, err);
     }
 
-    *result = new PosixRandFile(filename, fd, &fd_limiter_, direct_io_, io_alignment_);
+    *result = new PosixRandFile(filename, fd, direct_io_, io_alignment_);
     return Status::ok();
 }
 

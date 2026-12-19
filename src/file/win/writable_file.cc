@@ -87,7 +87,7 @@ Status WindowsWritableFile::flush_buffer() {
     const size_t logical_bytes = buf_.current_size();
 
     if (!direct_io_) {
-        Status s = write_at_(buf_.data(), logical_bytes, buf_offset_);
+        Status s = write_at_(reinterpret_cast<char *>(buf_.data()), logical_bytes, buf_offset_);
         if (!s.is_ok()) return s;
         buf_.clear();
         buf_offset_ = filesize_;
@@ -96,7 +96,7 @@ Status WindowsWritableFile::flush_buffer() {
 
     // Unbuffered/direct I/O requires an aligned offset and length. An unaligned
     // starting offset (appending to an existing file) uses read-modify-write.
-    const char *written = buf_.data();
+    const char *written = reinterpret_cast<char *>(buf_.data());
     uint64_t write_offset = buf_offset_;
     size_t write_len = logical_bytes;
     AlignedBuffer lead_block;
@@ -108,25 +108,27 @@ Status WindowsWritableFile::flush_buffer() {
 
         lead_block = AlignedBuffer(total, kDirectIoAlignment);
         if (!lead_block.is_allocated()) {
-            return Status::io_error(std::string_view("Failed to allocate aligned buffer for direct-I/O write"));
+            return Status::io_error(
+                std::string_view("WindowsWritableFile: failed to allocate aligned buffer for direct-I/O write"));
         }
 
         size_t got = 0;
-        Status s = detail::pread(filename_, handle_, lead_block.data(), total, aligned_start, &got);
+        Status s =
+            detail::pread(filename_, handle_, reinterpret_cast<char *>(lead_block.data()), total, aligned_start, &got);
         if (!s.is_ok()) return s;
         if (got < total) { std::memset(lead_block.data() + got, 0, total - got); }
         std::memcpy(lead_block.data() + leading, buf_.data(), logical_bytes);
         std::memset(lead_block.data() + leading + logical_bytes, 0, total - leading - logical_bytes);
 
-        s = write_at_(lead_block.data(), total, aligned_start);
+        s = write_at_(reinterpret_cast<char *>(lead_block.data()), total, aligned_start);
         if (!s.is_ok()) return s;
-        written = lead_block.data() + leading;
+        written = reinterpret_cast<char *>(lead_block.data()) + leading;
         write_offset = aligned_start;
         write_len = total;
     } else {
         const size_t padded = static_cast<size_t>(align_up(logical_bytes));
         std::memset(buf_.data() + logical_bytes, 0, padded - logical_bytes);
-        Status s = write_at_(buf_.data(), padded, buf_offset_);
+        Status s = write_at_(reinterpret_cast<char *>(buf_.data()), padded, buf_offset_);
         if (!s.is_ok()) return s;
         write_len = padded;
     }

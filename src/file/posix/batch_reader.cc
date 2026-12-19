@@ -13,12 +13,13 @@
 // limitations under the License.
 
 #include "batch_reader.h"
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
 #include "file/util.h"
 #include "io.h"
+#include "memory/aligned_buffer.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util/aligned_buffer.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>

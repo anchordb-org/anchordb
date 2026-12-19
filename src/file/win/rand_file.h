@@ -16,7 +16,6 @@
 
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
-#include "file/limiter.h"
 #include "file/util.h"
 #include <cstddef>
 #include <string>
@@ -24,37 +23,14 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-namespace {
-
-inline bool is_valid_win_handle(HANDLE h) { return h != nullptr && h != INVALID_HANDLE_VALUE; }
-
-// Closes a transient HANDLE on scope exit; an unowned HANDLE is left alone.
-struct HandleCloser {
-    HANDLE handle;
-    bool owned;
-    ~HandleCloser() {
-        if (owned && is_valid_win_handle(handle)) { ::CloseHandle(handle); }
-    }
-};
-
-} // namespace
-
-// Random-access reader. With a valid HANDLE it owns that handle and releases
-// the limiter slot on destruction; otherwise it opens the file per read.
 class WindowsRandFile final : public RandFile {
   public:
-    WindowsRandFile(std::string filename, HANDLE handle, Limiter *limiter, Env *env, bool direct_io = true,
+    WindowsRandFile(std::string filename, HANDLE handle, Env *env, bool direct_io = true,
                     size_t io_alignment = kDirectIoAlignment)
-        : filename_(std::move(filename)), has_permanent_handle_(is_valid_win_handle(handle)),
-          handle_(has_permanent_handle_ ? handle : nullptr), limiter_(limiter), env_(env), direct_io_(direct_io),
+        : filename_(std::move(filename)), handle_(handle), env_(env), direct_io_(direct_io),
           io_alignment_(io_alignment) {}
 
-    ~WindowsRandFile() override {
-        if (has_permanent_handle_) {
-            ::CloseHandle(handle_);
-            if (limiter_ != nullptr) { limiter_->release(); }
-        }
-    }
+    ~WindowsRandFile() override { ::CloseHandle(handle_); }
 
     FileHandle handle() override { return FileHandle::from_ptr(handle_); }
 
@@ -62,13 +38,8 @@ class WindowsRandFile final : public RandFile {
     Status read(uint64_t offset, size_t n, std::string_view *result, char *scratch) override;
 
   private:
-    // Opens a one-shot HANDLE when there is no permanent one.
-    Status open_transient_handle_(HANDLE *out_handle) const;
-
     const std::string filename_;
-    const bool has_permanent_handle_;
     const HANDLE handle_;
-    Limiter *const limiter_;
     Env *const env_;
     const bool direct_io_;
     const size_t io_alignment_;

@@ -19,7 +19,7 @@
 #include "anchordb/status.h"
 #include "file/filename.h"
 #include "file/util.h"
-#include "util/aligned_buffer.h"
+#include "memory/aligned_buffer.h"
 #include <cstdint>
 #include <string>
 #include <windows.h>

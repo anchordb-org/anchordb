@@ -14,20 +14,19 @@
 
 #pragma once
 
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/comparator.h"
 #include "anchordb/status.h"
 #include "db/entry_iterator.h"
+#include "memory/arena.h"
 #include "memtable/entry.h"
 #include "memtable/skiplist.h"
-#include "util/arena.h"
 #include <atomic>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
 #include <utility>
-
-#include "anchordb/anchordb_namespace.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -161,7 +160,7 @@ class MemTable {
         mutable Status status_;
     };
 
-    size_t approximate_memory_usage() const { return arena_.memory_usage(); }
+    size_t approximate_memory_usage() const { return arena_.usage(); }
 
     // Returns a bidirectional iterator over every stored entry, tombstones
     // included, yielding unresolved values.  The caller owns it.

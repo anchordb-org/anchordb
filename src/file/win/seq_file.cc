@@ -19,13 +19,14 @@ namespace ANCHORDB_NAMESPACE {
 
 Status WindowsSeqFile::refill_buffer_() {
     if (buf_.capacity() == 0) {
-        return Status::io_error(std::string_view("sequential reader: direct-I/O bounce buffer is empty"), filename_);
+        return Status::io_error(std::string_view("WindowsSeqFile: direct-I/O bounce buffer is empty"), filename_);
     }
 
     // Read the block-aligned window containing offset_.
     const uint64_t aligned_offset = align_down(offset_);
     size_t got = 0;
-    Status s = detail::pread(filename_, handle_, buf_.data(), buf_.capacity(), aligned_offset, &got);
+    Status s =
+        detail::pread(filename_, handle_, reinterpret_cast<char *>(buf_.data()), buf_.capacity(), aligned_offset, &got);
     if (!s.is_ok()) { return s; }
 
     buf_file_offset_ = aligned_offset;

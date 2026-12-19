@@ -17,8 +17,8 @@
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
+#include "memory/aligned_buffer.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util/aligned_buffer.h"
 #include "util/thread_pool.h"
 #include <condition_variable>
 #include <cstddef>
@@ -35,9 +35,6 @@ struct io_uring;
 
 namespace ANCHORDB_NAMESPACE {
 
-// Batches reads over a borrowed io_uring ring,
-// falling back to threaded pread(2) when the ring is null or io_uring is unavailable.
-// Destruction waits out a generation still in flight.
 class PosixBatchReader final : public BatchReader {
   public:
     PosixBatchReader() = delete;

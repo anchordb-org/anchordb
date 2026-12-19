@@ -17,8 +17,8 @@
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
+#include "memory/aligned_buffer.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util/aligned_buffer.h"
 #include "util/thread_pool.h"
 #include <condition_variable>
 #include <cstddef>

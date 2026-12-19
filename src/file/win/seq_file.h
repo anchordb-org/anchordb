@@ -17,7 +17,7 @@
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "file/util.h"
-#include "util/aligned_buffer.h"
+#include "memory/aligned_buffer.h"
 #include <string>
 #include <windows.h>
 

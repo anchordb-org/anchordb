@@ -13,13 +13,13 @@
 // limitations under the License.
 
 #include "batch_reader.h"
-
+#include "anchordb/anchordb_namespace.h"
 #include "anchordb/env.h"
 #include "anchordb/status.h"
 #include "file/util.h"
 #include "file/win/io.h"
+#include "memory/aligned_buffer.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util/aligned_buffer.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -312,13 +312,14 @@ void WindowsBatchReader::enqueue_sync(size_t i) {
         const HANDLE handle = task->handle;
         delete task;
 
-        char *dst = reader->issued_[i].bounced ? reader->bounce_[i].data() : reader->ops_[i].dst;
+        char *dst =
+            reader->issued_[i].bounced ? reinterpret_cast<char *>(reader->bounce_[i].data()) : reader->ops_[i].dst;
         Status s;
         size_t got = 0;
         if (dst == nullptr) {
-            s = Status::io_error("read batcher: cannot allocate aligned buffer", kBatchContext);
+            s = Status::io_error("WindowsBatchReader: cannot allocate aligned buffer", kBatchContext);
         } else if (!is_valid_handle(handle)) {
-            s = Status::io_error("read batcher: invalid file handle", kBatchContext);
+            s = Status::io_error("WindowsBatchReader: invalid file handle", kBatchContext);
         } else {
             s = detail::pread(kBatchContext, handle, dst, reader->issued_[i].size, reader->issued_[i].offset, &got);
         }
@@ -331,7 +332,7 @@ void WindowsBatchReader::enqueue_sync(size_t i) {
     Task *task = new (std::nothrow) Task{this, i, handle};
     if (task == nullptr || !thread_pool_.enqueue(run, task)) {
         delete task;
-        record_error(i, Status::io_error("read batcher: cannot enqueue read", kBatchContext));
+        record_error(i, Status::io_error("WindowsBatchReader: cannot enqueue read", kBatchContext));
     }
 }
 
@@ -453,7 +454,7 @@ void WindowsBatchReader::deliver_port_completion(size_t index, DWORD transferred
 }
 
 bool WindowsBatchReader::issue_async(size_t i) {
-    char *dst = issued_[i].bounced ? bounce_[i].data() : ops_[i].dst;
+    char *dst = issued_[i].bounced ? reinterpret_cast<char *>(bounce_[i].data()) : ops_[i].dst;
     if (dst == nullptr) {
         record_error(i, Status::io_error("read batcher: cannot allocate aligned buffer", kBatchContext));
         return false;

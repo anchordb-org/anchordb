@@ -62,7 +62,6 @@ target_sources(anchordb
         src/cache/cache.cc
         src/cache/cache_key.h
         src/cache/cache_wrapper.h
-        src/cache/key_index.h
         src/cache/sharded_cache.h
         src/cache/util.h
         src/cache/arc.h
@@ -73,12 +72,8 @@ target_sources(anchordb
         src/cache/lirs.cc
         src/cache/lru.h
         src/cache/lru.cc
-        src/cache/detail/ring.h
-        src/cache/detail/ring.cc
-        src/cache/detail/swiss_map.h
-        src/cache/detail/robinhood_map.h
-        src/cache/detail/linear_map.h
-        src/cache/detail/list.h
+        src/cache/ring.h
+        src/cache/ring.cc
         src/db/db_format.h
         src/db/file_metadata.h
         src/db/flush.h
@@ -103,32 +98,19 @@ target_sources(anchordb
         src/db/entry_iterator.cc
         src/db/resolving_iterator.h
         src/db/resolving_iterator.cc
-        src/db/pending_read.h
-        src/db/batch_driver.h
-        src/db/batch_driver.cc
-        src/db/point_lookup_op.h
-        src/db/point_lookup_op.cc
-        src/db/memtable_lookup_op.h
-        src/db/memtable_lookup_op.cc
-        src/db/blob_resolve_op.h
-        src/db/blob_resolve_op.cc
         src/db/point_lookup.h
         src/db/point_lookup.cc
-        src/db/iterator_seek_op.h
-        src/db/iterator_seek_op.cc
-        src/db/iterator_prefetch_op.h
-        src/db/iterator_prefetch_op.cc
         src/db/merge_scan.h
         src/db/merge_scan.cc
-        src/db/compaction_scan.h
-        src/db/compaction_scan.cc
         src/env/env.cc
         src/env/env_default.h
         src/file/util.h
         src/file/filename.h
         src/file/filename.cc
-        src/file/limiter.h
         src/file/lock_table.h
+        src/file/randfile_pool.h
+        src/file/randfile_pool.cc
+        src/file/sharded_randfile_pool.h
         src/memtable/entry.h
         src/memtable/entry.cc
         src/memtable/skiplist.h
@@ -158,25 +140,32 @@ target_sources(anchordb
         src/sstable/table_cache.cc
         src/sstable/table_cursor.h
         src/sstable/table_cursor.cc
-        src/util/aligned_buffer.h
-        src/util/arena.h
-        src/util/arena.cc
+        src/memory/aligned_buffer.h
+        src/memory/aligned_buffer.cc
         src/util/coding.h
         src/util/coding.cc
         src/util/comparator.cc
         src/util/compressor.cc
+        src/util/compressor_ids.h
         src/util/crc32.h
         src/util/crc32.cc
         src/util/hash.h
         src/util/hash.cc
         src/util/iter.h
+        src/util/list.h
+        src/util/map/linear.h
+        src/util/map/map_dispatch.h
+        src/util/map/robinhood.h
+        src/util/map/swiss.h
         src/util/random.h
         src/util/status.cc
         src/util/thread_pool.h
+        src/util/utility.h
         src/util/filter/bloom.h
         src/util/filter/bloom.cc
         src/util/filter/cuckoo.h
         src/util/filter/cuckoo.cc
+        src/util/filter/filter_ids.h
         src/util/filter/ribbon.h
         src/util/filter/ribbon.cc
         src/util/filter/filter.cc
@@ -261,7 +250,6 @@ target_include_directories(anchordb
         ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
-# Compiler flags for hardware acceleration
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64|i[3-6]86")
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang")
         target_compile_options(anchordb PRIVATE -msse4.2 -mavx2)
@@ -274,7 +262,6 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|ARM64")
     endif()
 endif()
 
-# IPO (Interprocedural Optimization)
 include(CheckIPOSupported)
 check_ipo_supported(RESULT ipo_supported OUTPUT ipo_error)
 if(ipo_supported)
@@ -335,7 +322,6 @@ else()
     message(STATUS "ZLIB not found; Disabling ZLIB support.")
 endif()
 
-# Process-wide allocator: tcmalloc on Linux, mimalloc on Windows and macOS
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     if(USE_TCMALLOC)
         find_package(PkgConfig QUIET)
@@ -408,6 +394,7 @@ if(BUILD_TESTS)
         tests/file/filename_test.cc
         tests/file/limiter_test.cc
         tests/file/lock_table_test.cc
+        tests/test_utils.h
         tests/util/aligned_buffer_test.cc
     )
 

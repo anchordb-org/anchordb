@@ -6,7 +6,4 @@ build/
 compile_commands.json
 
 readorder
-SUBSYSTEM_AUDIT.md
-IMPLEMENTATION_ROADMAP.md
-WORKINGS.md
 Testing/

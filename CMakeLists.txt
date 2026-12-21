@@ -110,7 +110,6 @@ target_sources(anchordb
         src/file/lock_table.h
         src/file/randfile_pool.h
         src/file/randfile_pool.cc
-        src/file/sharded_randfile_pool.h
         src/memtable/entry.h
         src/memtable/entry.cc
         src/memtable/skiplist.h
@@ -129,6 +128,10 @@ target_sources(anchordb
         src/sstable/filter.cc
         src/sstable/index_block.h
         src/sstable/index_block.cc
+        src/sstable/index_reader.h
+        src/sstable/index_reader.cc
+        src/sstable/index_writer.h
+        src/sstable/index_writer.cc
         src/sstable/summary.h
         src/sstable/summary.cc
         src/sstable/table_file_set.h
@@ -142,6 +145,9 @@ target_sources(anchordb
         src/sstable/table_cursor.cc
         src/memory/aligned_buffer.h
         src/memory/aligned_buffer.cc
+        src/memory/arena.h
+        src/memory/arena.cc
+        src/memory/object_pool.h
         src/util/coding.h
         src/util/coding.cc
         src/util/comparator.cc

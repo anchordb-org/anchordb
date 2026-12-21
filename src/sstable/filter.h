@@ -24,19 +24,15 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// filter format; see SSTABLE_FORMAT.md;
-inline constexpr char kFilterMagic[4] = {'A', 'N', 'D', 'F'};
-// `crc` + `magic` + `filter_id` + `key_count`
-inline constexpr size_t kFilterHeaderSize = sizeof(uint32_t) + sizeof(kFilterMagic) + 2 * sizeof(uint32_t); // 16B
-
 class FilterBuilder {
   public:
-    explicit FilterBuilder(const Filter &filter);
+    explicit FilterBuilder(const Filter &filter)
+        : filter_(filter), enabled_(filter.create != nullptr && filter.id != 0x0) {}
 
     FilterBuilder(const FilterBuilder &) = delete;
     FilterBuilder &operator=(const FilterBuilder &) = delete;
 
-    void add(std::string_view user_key);
+    void add(std::string_view key);
     bool enabled() const { return enabled_; }
     size_t size() const { return keys_.size(); }
     std::string_view finish();
@@ -52,12 +48,10 @@ class FilterBuilder {
 
 class FilterReader {
   public:
-    FilterReader(const Filter &filter, std::string_view block);
+    FilterReader(const Filter &filter, std::string_view filter_data, uint32_t filter_id, uint32_t key_count);
 
     bool valid() const { return valid_; }
-
-    // False only if `user_key` is definitely absent; or we stay conservative
-    bool key_may_match(std::string_view user_key) const;
+    bool key_may_match(std::string_view key) const;
 
   private:
     Filter filter_;

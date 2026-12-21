@@ -26,20 +26,6 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-bool IndexBlockBuilder::set_block_size(size_t block_size) {
-    if (slot_count_ != 0 && !finished_) { return false; }
-
-    const size_t new_size = round_index_block_size(block_size);
-    if (new_size != block_size_) {
-        char *new_buffer = new char[new_size];
-        delete[] buffer_;
-        buffer_ = new_buffer;
-        block_size_ = new_size;
-    }
-    reset();
-    return true;
-}
-
 bool IndexBlockBuilder::add(std::string_view key, IndexValueHandle handle, uint64_t timestamp) {
     assert(!finished_);
 
@@ -94,7 +80,7 @@ IndexBlockReader::IndexBlockReader(std::string_view block, size_t block_size)
     if (size_ < kIndexBlockHeaderSize || size_ < block_size_) { return; }
 
     uint32_t stored_crc = decode_fixed_32(data_);
-    if (mask(value(data_ + sizeof(uint32_t), block_size_)) != stored_crc) { return; }
+    if (mask(value(data_ + sizeof(uint32_t), block_size_ - sizeof(uint32_t))) != stored_crc) { return; }
 
     slot_count_ = decode_fixed_32(data_ + sizeof(uint32_t));
     const uint32_t free_space_boundary = decode_fixed_32(data_ + 2 * sizeof(uint32_t));
@@ -158,8 +144,9 @@ bool IndexBlockReader::decode_value(std::string_view value, IndexValueHandle *ha
 
     const char *p = value.data();
     if (handle != nullptr) {
-        handle->make(static_cast<EntryType>(static_cast<uint8_t>(p[0])), decode_fixed_32(p + 1),
-                     decode_fixed_32(p + 1 + sizeof(uint32_t)), decode_fixed_32(p + 1 + 2 * sizeof(uint32_t)));
+        *handle = IndexValueHandle::make(static_cast<EntryType>(static_cast<uint8_t>(p[0])), decode_fixed_32(p + 1),
+                                         decode_fixed_32(p + 1 + sizeof(uint32_t)),
+                                         decode_fixed_32(p + 1 + 2 * sizeof(uint32_t)));
     }
     if (timestamp != nullptr) { *timestamp = decode_fixed_64(p + 1 + 3 * sizeof(uint32_t)); }
     return true;

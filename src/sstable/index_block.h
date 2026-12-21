@@ -19,7 +19,7 @@
 #include "anchordb/iterator.h"
 #include "db/db_format.h"
 #include "file/util.h"
-#include "util/aligned_buffer.h"
+#include "memory/aligned_buffer.h"
 #include "util/coding.h"
 #include "util/crc32.h"
 #include <cstddef>
@@ -91,10 +91,36 @@ class IndexBlockBuilder {
         : block_size_(round_index_block_size(block_size)), requested_max_key_size_(max_key_size),
           buffer_(new char[block_size_]), free_space_boundary_(block_size_) {}
 
+    ~IndexBlockBuilder() { delete[] buffer_; }
+
     IndexBlockBuilder(const IndexBlockBuilder &) = delete;
     IndexBlockBuilder &operator=(const IndexBlockBuilder &) = delete;
 
-    ~IndexBlockBuilder() { delete[] buffer_; }
+    bool add(std::string_view key, IndexValueHandle handle, uint64_t timestamp);
+    bool sealed() const noexcept { return sealed_; }
+    bool finished() const noexcept { return finished_; }
+    bool empty() const noexcept { return slot_count_ == 0; }
+    size_t block_size() const noexcept { return block_size_; }
+    uint32_t last_entry_offset() const noexcept { return last_entry_offset_; }
+
+    size_t max_key_size() const noexcept {
+        const size_t cap = block_size_ / 4;
+        return requested_max_key_size_ < cap ? requested_max_key_size_ : cap;
+    }
+
+    std::string_view last_key() const noexcept {
+        if (last_entry_offset_ < 0) { return std::string_view(); }
+        const char *entry = buffer_ + last_entry_offset_;
+        const uint16_t key_len = decode_fixed_16(entry);
+        return std::string_view(entry + sizeof(uint16_t), key_len);
+    }
+
+    std::string_view finish() noexcept {
+        write_header();
+        sealed_ = true;
+        finished_ = true;
+        return std::string_view(buffer_, block_size_);
+    }
 
     void reset() noexcept {
         slot_count_ = 0;
@@ -104,41 +130,11 @@ class IndexBlockBuilder {
         finished_ = false;
     }
 
-    bool set_block_size(size_t block_size);
-    bool add(std::string_view key, IndexValueHandle handle, uint64_t timestamp);
-
-    bool sealed() const noexcept { return sealed_; }
-    bool finished() const noexcept { return finished_; }
-
-    std::string_view finish() noexcept {
-        write_header();
-        sealed_ = true;
-        finished_ = true;
-        return std::string_view(buffer_, block_size_);
-    }
-
-    size_t block_size() const noexcept { return block_size_; }
-    size_t max_key_size() const noexcept {
-        const size_t cap = block_size_ / 4;
-        return requested_max_key_size_ < cap ? requested_max_key_size_ : cap;
-    }
-
-    bool empty() const noexcept { return slot_count_ == 0; }
-
-    std::string_view last_key() const noexcept {
-        if (last_entry_offset_ < 0) { return std::string_view(); }
-        const char *entry = buffer_ + last_entry_offset_;
-        const uint16_t key_len = decode_fixed_16(entry);
-        return std::string_view(entry + sizeof(uint16_t), key_len);
-    }
-
-    uint32_t last_entry_offset() const noexcept { return last_entry_offset_; }
-
   private:
     void write_header() noexcept {
         encode_fixed_32(buffer_ + sizeof(uint32_t), slot_count_);
         encode_fixed_32(buffer_ + 2 * sizeof(uint32_t), static_cast<uint32_t>(free_space_boundary_));
-        uint32_t crc = mask(value(buffer_ + sizeof(uint32_t), block_size_));
+        uint32_t crc = mask(value(buffer_ + sizeof(uint32_t), block_size_ - sizeof(uint32_t)));
         encode_fixed_32(buffer_, crc);
     }
 
@@ -174,8 +170,7 @@ class IndexBlockReader {
     size_t size() const { return slot_count_; }
     bool empty() const { return slot_count_ == 0; }
 
-    // Index of the first entry whose key is >= `target` under `cmp`, or size()
-    // when every key is smaller.
+    // Index of the first entry whose key is >= `target` under `cmp`, or size() when every key is smaller.
     size_t lower_bound(std::string_view target, const Comparator &cmp) const;
 
     IndexBlockEntry entry(size_t index) const;
@@ -185,8 +180,7 @@ class IndexBlockReader {
 
     Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
-    // Decodes an iterator value() view.  Returns false unless it is exactly
-    // kIndexValueSize bytes.
+    // Decodes an iterator value() view.  Returns false unless it is exactly kIndexValueSize bytes.
     static bool decode_value(std::string_view value, IndexValueHandle *handle, uint64_t *timestamp);
 
   private:

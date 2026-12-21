@@ -25,59 +25,45 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Summary format; see SSTABLE_FORMAT.md.
-inline constexpr char kSummaryMagic[4] = {'A', 'N', 'S', 'M'};
-inline constexpr uint32_t kSummaryFormatVersion = 1;
-// `crc` + `magic` + `format` + `codec` + `block_size` + `entry_count` each 4B
-inline constexpr size_t kSummaryHeaderSize = 6 * sizeof(uint32_t); // 24B
-
 struct SummaryEntry {
     std::string_view key;
     uint32_t block_offset;
     uint32_t stored_size;
 };
 
-// Builds the summary index: one entry per index block with the block's greatest key,
-// absolute offset and on-disk size. Entries must be added in ascending key order.
 class SummaryBuilder {
   public:
-    explicit SummaryBuilder(uint32_t block_size, uint32_t compressor_id, size_t max_key_size);
+    explicit SummaryBuilder(size_t block_size, size_t max_key_size)
+        : block_size_(static_cast<uint32_t>(block_size)), max_key_size_(max_key_size) {
+        buffer_.resize(256);
+    }
 
     SummaryBuilder(const SummaryBuilder &) = delete;
     SummaryBuilder &operator=(const SummaryBuilder &) = delete;
 
-    void reset() {
-        buffer_.clear();
-        entry_count_ = 0;
-        offset_ = kSummaryHeaderSize;
-    }
-
+    bool add(std::string_view key, uint32_t block_offset, uint32_t block_size);
+    size_t size() const { return entry_count_; }
+    bool empty() const { return entry_count_ == 0; }
+    size_t byte_size() const { return offset_; }
     uint32_t block_size() const { return block_size_; }
-    uint32_t compressor_id() const { return compressor_id_; }
     size_t max_key_size() const { return max_key_size_; }
 
-    // `size` is stored block-size on disk after compression if applied any
-    bool add(std::string_view key, uint32_t block_offset, uint32_t size);
-
-    // Returns the encoded summary buffer.  Valid until the next mutation.
     std::string_view finish() {
-        write_header_();
         buffer_.resize(offset_);
         return buffer_;
     }
 
-    size_t size() const { return entry_count_; }
-    bool empty() const { return entry_count_ == 0; }
-    size_t byte_size() const { return offset_; }
+    void reset() {
+        buffer_.clear();
+        entry_count_ = 0;
+        offset_ = 0;
+    }
 
   private:
-    void write_header_();
-
-    uint32_t block_size_{0};
-    uint32_t compressor_id_{0};
+    size_t block_size_{0};
     size_t max_key_size_ = kDefaultMaxKeySize;
     std::string buffer_;
-    size_t offset_ = kSummaryHeaderSize;
+    size_t offset_ = 0;
     size_t entry_count_ = 0;
 };
 
@@ -89,9 +75,6 @@ class SummaryReader {
     SummaryReader &operator=(const SummaryReader &) = delete;
 
     bool valid() const { return valid_; }
-    uint32_t block_size() const { return block_size_; }
-
-    uint32_t compressor_id() const { return compressor_id_; }
 
     // Returns false when the buffer is invalid or the target is past the last block.
     // `block_size` is the stored size fo the block after any compression if applied.
@@ -110,8 +93,6 @@ class SummaryReader {
   private:
     Comparator comparator_;
     std::vector<SummaryEntry> entries_;
-    uint32_t block_size_ = 0;
-    uint32_t compressor_id_ = 0;
     bool valid_;
 };
 

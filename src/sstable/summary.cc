@@ -16,7 +16,6 @@
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/comparator.h"
 #include "util/coding.h"
-#include "util/crc32.h"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -25,24 +24,6 @@
 #include <vector>
 
 namespace ANCHORDB_NAMESPACE {
-
-SummaryBuilder::SummaryBuilder(uint32_t block_size, uint32_t compressor_id, size_t max_key_size)
-    : block_size_(block_size), compressor_id_(compressor_id), max_key_size_(max_key_size) {
-    buffer_.resize(256);
-}
-
-void SummaryBuilder::write_header_() {
-    char header_buf[kSummaryHeaderSize];
-    std::memcpy(header_buf + sizeof(uint32_t), kSummaryMagic, sizeof(kSummaryMagic));
-    encode_fixed_32(header_buf + 2 * sizeof(uint32_t), kSummaryFormatVersion);
-    encode_fixed_32(header_buf + 3 * sizeof(uint32_t), compressor_id_);
-    encode_fixed_32(header_buf + 4 * sizeof(uint32_t), block_size_);
-    encode_fixed_32(header_buf + 5 * sizeof(uint32_t), entry_count_);
-    std::memcpy(buffer_.data(), header_buf, kSummaryHeaderSize);
-
-    uint32_t crc = mask(value(buffer_.data() + sizeof(uint32_t), offset_ - sizeof(uint32_t)));
-    encode_fixed_32(buffer_.data(), crc);
-}
 
 bool SummaryBuilder::add(std::string_view key, uint32_t block_offset, uint32_t size) {
     if (key.size() > max_key_size_) { return false; }
@@ -70,34 +51,17 @@ bool SummaryBuilder::add(std::string_view key, uint32_t block_offset, uint32_t s
     return true;
 }
 
-SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator)
-    : comparator_(comparator), block_size_(0), compressor_id_(0), valid_(false) {
+SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator) : comparator_(comparator), valid_(false) {
     if (comparator_.compare == nullptr) { comparator_ = new_byte_wise_comparator(); }
 
     const char *p = buffer.data();
     const char *limit = p + buffer.size();
-
-    if (static_cast<size_t>(limit - p) < kSummaryHeaderSize) { return; }
-
-    uint32_t stored_crc = decode_fixed_32(p);
-    if (mask(value(p + sizeof(uint32_t), static_cast<size_t>(limit - p))) != stored_crc) { return; }
-
-    if (std::memcmp(p + sizeof(uint32_t), kSummaryMagic, sizeof(kSummaryMagic)) != 0) { return; }
-
-    if (decode_fixed_32(p + 2 * sizeof(uint32_t)) != kSummaryFormatVersion) { return; }
-    compressor_id_ = decode_fixed_32(p + 3 * sizeof(uint32_t));
-    block_size_ = decode_fixed_32(p + 4 * sizeof(uint32_t));
-    size_t entry_count = decode_fixed_32(p + 5 * sizeof(uint32_t));
-    p += kSummaryHeaderSize;
-    if (block_size_ == 0) { return; }
-
-    entries_.reserve(entry_count);
     while (p < limit) {
-        if (static_cast<size_t>(limit - p) < sizeof(uint16_t)) { break; }
+        if (static_cast<size_t>(limit - p) < sizeof(uint16_t)) { return; }
         const uint16_t key_len = decode_fixed_16(p);
         p += sizeof(uint16_t);
 
-        if (static_cast<size_t>(limit - p) < static_cast<size_t>(key_len) + 2 * sizeof(uint32_t)) { break; }
+        if (static_cast<size_t>(limit - p) < static_cast<size_t>(key_len) + 2 * sizeof(uint32_t)) { return; }
 
         SummaryEntry entry;
         entry.key = std::string_view(p, key_len);
@@ -110,7 +74,6 @@ SummaryReader::SummaryReader(std::string_view buffer, Comparator comparator)
         entries_.push_back(entry);
     }
     valid_ = true;
-    if (!valid_) { entries_.clear(); }
 }
 
 bool SummaryReader::seek(std::string_view target, uint64_t *block_offset, uint32_t *block_size) const {

@@ -43,7 +43,7 @@ struct ANCHORDB_EXPORT Compressor {
     // Compresses `length` bytes at `input` into an existing `*output` string,
     // using `level` as the codec-specific compression level.  Returns false on
     // failure.
-    bool (*compress)(const char *input, size_t length, std::string *output, int level) = nullptr;
+    bool (*compress)(const char *input, size_t length, std::string *output, int *level) = nullptr;
 
     // Decompresses `length` bytes at `input` into `output`, which must be large
     // enough for the full uncompressed payload (see get_uncompressed_length).

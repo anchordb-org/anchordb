@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "anchordb/compressor.h"
 #include "anchordb/anchordb_namespace.h"
+#include "anchordb/compressor.h"
 #include "compressor_ids.h"
 #include "port/port.h" // IWYU pragma: keep
-#include "util/coding.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -47,12 +46,13 @@ bool zstd_get_uncompressed_length(const char *input, size_t length, size_t *resu
 }
 #endif // HAS_ZSTD
 
-bool snappy_compress(const char *input, size_t length, std::string *output, int level) {
+bool snappy_compress(const char *input, size_t length, std::string *output, int *level) {
 #if HAS_SNAPPY
     output->resize(snappy::MaxCompressedLength(length));
     size_t outlen = 0;
     snappy::RawCompress(input, length, &(*output)[0], &outlen);
     output->resize(outlen);
+    (void)level;
     return true;
 #else
     (void)input;
@@ -85,17 +85,16 @@ bool get_snappy_uncompressed_length(const char *input, size_t length, size_t *re
 #endif
 }
 
-bool zstd_compress(const char *input, size_t length, std::string *output, int level) {
+bool zstd_compress(const char *input, size_t length, std::string *output, int *level) {
 #if HAS_ZSTD
     size_t outlen = ZSTD_compressBound(length);
     output->resize(outlen);
 
-    // Thread-local Zstd compression context (reused across calls on this
-    // thread)
+    // Thread-local Zstd compression context (reused across calls on this thread)
     thread_local ZSTD_CCtx *ctx = ZSTD_createCCtx();
     if (ctx == nullptr) { return false; }
 
-    if (ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, level))) { return false; }
+    if (ZSTD_isError(ZSTD_CCtx_setParameter(ctx, ZSTD_c_compressionLevel, *level))) { return false; }
     outlen = ZSTD_compress2(ctx, &(*output)[0], output->size(), input, length);
     if (ZSTD_isError(outlen)) { return false; }
     output->resize(outlen);
@@ -114,8 +113,7 @@ bool zstd_uncompress(const char *input, size_t length, char *output) {
     size_t outlen = 0;
     if (!zstd_get_uncompressed_length(input, length, &outlen)) { return false; }
 
-    // Thread-local Zstd decompression context (reused across calls on this
-    // thread)
+    // Thread-local Zstd decompression context (reused across calls on this thread)
     thread_local ZSTD_DCtx *ctx = ZSTD_createDCtx();
     if (ctx == nullptr) { return false; }
 
@@ -157,10 +155,10 @@ bool lz4_get_uncompressed_length(const char *input, size_t length, size_t *resul
 }
 #endif // HAS_LZ4
 
-bool lz4_compress(const char *input, size_t length, std::string *output, int level) {
+bool lz4_compress(const char *input, size_t length, std::string *output, int *level) {
 #if HAS_LZ4
     LZ4F_preferences_t prefs = LZ4F_INIT_PREFERENCES;
-    prefs.compressionLevel = level;
+    prefs.compressionLevel = *level;
     prefs.frameInfo.contentSize = length;
 
     size_t bound = LZ4F_compressFrameBound(length, &prefs);
@@ -214,7 +212,7 @@ bool zlib_get_uncompressed_length(const char *input, size_t length, size_t *resu
 #endif
 }
 
-bool zlib_compress(const char *input, size_t length, std::string *output, int level) {
+bool zlib_compress(const char *input, size_t length, std::string *output, int *level) {
 #if HAS_ZLIB
     uLongf bound = compressBound(static_cast<uLong>(length));
     output->resize(sizeof(uint32_t) + bound);
@@ -222,7 +220,7 @@ bool zlib_compress(const char *input, size_t length, std::string *output, int le
 
     uLongf outlen = bound;
     int ret = compress2(reinterpret_cast<Bytef *>(&(*output)[sizeof(uint32_t)]), &outlen,
-                        reinterpret_cast<const Bytef *>(input), static_cast<uLong>(length), level);
+                        reinterpret_cast<const Bytef *>(input), static_cast<uLong>(length), *level);
     if (ret != Z_OK) { return false; }
     output->resize(sizeof(uint32_t) + outlen);
     return true;

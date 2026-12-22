@@ -16,133 +16,110 @@
 
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/comparator.h"
+#include "anchordb/compressor.h"
 #include "anchordb/iterator.h"
-#include "db/db_format.h"
-#include "util/coding.h"
+#include "sstable/sstable_common.h"
+#include <algorithm>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace ANCHORDB_NAMESPACE {
 
-// Default target size of one uncompressed -Data.adb block.  Blocks hold whole
-// records only and may exceed the target by one record.
-inline constexpr size_t kDefaultDataBlockSize = 32 * 1024; // 32KB
+inline constexpr size_t kDefaultDataBlockSize = 16 * 1024;   // 16KB
+inline constexpr size_t kMaxDataBlockSize = 4 * 1024 * 1024; // 4MB
+// `crc32`, `compressor_id`, `uncompressed_size`, `entry_count`
+inline constexpr size_t kDataBlockHeaderSize = 4 * sizeof(uint32_t); // 16B
 
-// Hard ceiling on an uncompressed data block; bounds the post-decompression
-// allocation.  Larger values cannot be stored inline and must go to the vLog.
-inline constexpr size_t kMaxDataBlockSize = 64 * 1024 * 1024; // 64MB
-
-// On-disk header of a -Data.adb block: the uncompressed byte length.  The stored
-// length comes from the index slot.  See SSTABLE_FORMAT.md section 1a.
-inline constexpr size_t kDataBlockHeaderSize = sizeof(uint32_t);
-
-// Appends the block header for `uncompressed_size` to *dst.
-inline void append_data_block_header(std::string *dst, uint32_t uncompressed_size) {
-    put_fixed_32(dst, uncompressed_size);
-}
-
-// Parses a block header from the front of `stored`, setting *uncompressed_size
-// and *payload to the bytes that follow it.  Returns false if truncated.
-inline bool parse_data_block_header(std::string_view stored, uint32_t *uncompressed_size, std::string_view *payload) {
-    if (stored.size() < kDataBlockHeaderSize) { return false; }
-    if (uncompressed_size != nullptr) { *uncompressed_size = decode_fixed_32(stored.data()); }
-    if (payload != nullptr) { *payload = stored.substr(kDataBlockHeaderSize); }
-    return true;
-}
-
-// Builds one uncompressed -Data.adb block from whole data records.  It performs
-// no I/O and no compression; TableBuilder compresses and frames the result.
-// Only Inline and Tombstone records belong here: blobs live in the vLog and
-// Compressed is vLog-only.
 class DataBlockBuilder {
   public:
-    enum class AddResult {
-        Added,   // record stored in the current block
-        Full,    // current block is non-empty and the record would overflow it
-        Invalid, // record type/key/size cannot be stored in a data block
-    };
-
-    // `target_size` is clamped to [1, kMaxDataBlockSize].
-    explicit DataBlockBuilder(size_t target_size = kDefaultDataBlockSize);
+    explicit DataBlockBuilder(const Compressor &compressor, size_t target_size, int *compression_level = nullptr,
+                              size_t max_key_size = kKeyMaxSize)
+        : compressor_(compressor), compression_level_(compression_level),
+          target_size_(target_size == 0 ? kDefaultDataBlockSize : std::min(target_size, kMaxDataBlockSize)),
+          payload_capacity_(target_size_ > kDataBlockHeaderSize ? target_size_ - kDataBlockHeaderSize : 0),
+          max_key_size_(max_key_size) {
+        buffer_.resize(payload_capacity_);
+    }
 
     DataBlockBuilder(const DataBlockBuilder &) = delete;
     DataBlockBuilder &operator=(const DataBlockBuilder &) = delete;
 
-    // Appends one whole record; records are never split across blocks.  When a
-    // non-empty block would overflow, nothing is written and Full is returned so
-    // the caller can flush and retry.  An empty block accepts one oversized
-    // record up to kMaxDataBlockSize.  On Added, *in_block_offset (if non-null)
-    // receives the record's offset inside the block.
-    AddResult add(std::string_view key, std::string_view value, EntryType type, uint64_t timestamp,
-                  uint32_t *in_block_offset);
-
-    bool empty() const { return buffer_.empty(); }
-    bool full() const { return sealed_ || buffer_.size() >= target_size_; }
+    bool add(std::string_view key, std::string_view value);
     bool sealed() const { return sealed_; }
-
-    // Uncompressed bytes built so far.
-    size_t size() const { return buffer_.size(); }
-    // Target (uncompressed) block size.
+    bool finished() const { return finished_; }
+    bool compressed() const { return compressor_id_ != 0; }
+    bool empty() const { return offset_ == 0; }
+    size_t size() const { return offset_; }
+    size_t entry_count() const { return entry_count_; }
     size_t target_size() const { return target_size_; }
-    // Number of records appended to the current block.
-    size_t record_count() const { return record_count_; }
+    size_t total_size() const { return block_.size(); }
 
-    // Seals the block and returns its uncompressed bytes.  Idempotent.
     std::string_view finish();
-
-    // Clears the block for reuse.
     void reset();
+    std::string_view last_key() const;
 
   private:
-    size_t target_size_;
+    Compressor compressor_;
+    int default_compression_level_ = 1;
+    int *compression_level_ = nullptr;
     std::string buffer_;
-    size_t record_count_ = 0;
-    bool sealed_ = false;
+    std::string compressed_buffer_;
+    std::string block_;
+    size_t target_size_{0};
+    size_t payload_capacity_{0};
+    size_t offset_{0};
+    size_t entry_count_{0};
+    size_t max_key_size_ = kKeyMaxSize;
+    bool sealed_{false};
+    bool finished_{false};
+    uint32_t compressor_id_{0};
+    uint64_t last_entry_offset{0};
 };
 
-// One decoded data-block record.  The views point into the block buffer.
 struct DataBlockEntry {
     std::string_view key;
     std::string_view value;
-    EntryType type = EntryType::Inline;
-    uint64_t timestamp = 0;
-    // Byte offset of the record inside the uncompressed block.
     uint32_t in_block_offset = 0;
 };
 
-// Parses and validates one uncompressed -Data.adb block.  It performs no I/O and
-// no decompression; every record is CRC-checked, and valid() is false for a
-// malformed block.
 class DataBlockReader {
   public:
-    explicit DataBlockReader(std::string_view block);
+    explicit DataBlockReader(std::string_view block, const Compressor &compressor = Compressor{});
 
     DataBlockReader(const DataBlockReader &) = delete;
     DataBlockReader &operator=(const DataBlockReader &) = delete;
 
     bool valid() const { return valid_; }
-
+    bool compressed() const { return compressor_id_ != 0; }
+    uint32_t compressor_id() const { return compressor_id_; }
     size_t size() const { return entries_.size(); }
     bool empty() const { return entries_.empty(); }
-
+    size_t entry_count() const { return entry_count_; }
+    size_t uncompressed_size() const { return uncompressed_size_; }
     const DataBlockEntry &entry(size_t index) const { return entries_[index]; }
 
-    // Index of the first entry whose key is >= `target` under `cmp`, or size().
+    // Index of the first entry whose key is >= target under cmp, or size().
     size_t lower_bound(std::string_view target, const Comparator &cmp) const;
 
-    // Finds the entry starting at `in_block_offset`; false when no record starts
-    // there (which means the slot is corrupt).
+    // Finds the entry starting at in_block_offset;
     bool find_offset(uint32_t in_block_offset, size_t *index) const;
-
-    // Heap-allocated iterator over the block in record order (caller deletes).
-    // This reader and its buffer must outlive it.
-    Iterator *new_iterator(Comparator comparator = Comparator{}) const;
+    Iterator *new_iterator(Comparator comparator = Comparator()) const;
 
   private:
+    bool parse_entries_();
+
+    std::string_view block_;
+    std::string storage_;
+    std::string_view data_;
     std::vector<DataBlockEntry> entries_;
+    size_t uncompressed_size_ = 0;
+    size_t entry_count_ = 0;
+    uint32_t compressor_id_ = 0;
     bool valid_ = false;
 };
 

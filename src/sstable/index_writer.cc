@@ -12,18 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "anchordb/anchordb_namespace.h"
 #include "index_writer.h"
+#include "anchordb/anchordb_namespace.h"
 #include "util/coding.h"
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
-IndexWriter::IndexWriter(Env *env, const std::string &filename, const Compressor &compressor, const Filter &filter,
-                         int *compression_level, size_t block_size, size_t max_key_size)
+IndexWriter::IndexWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
+                         const Filter &filter, int *compression_level, size_t block_size, size_t max_key_size)
     : block_size_(static_cast<uint32_t>(round_index_block_size(block_size))), filter_id_(filter.id),
-      compressor_(compressor), level_(compression_level), index_block_builder_(block_size_, max_key_size),
+      compressor_(compressor), compression_level_(compression_level), index_block_builder_(block_size_, max_key_size),
       summary_builder_(block_size_, max_key_size), filter_builder_(filter) {
     if (env == nullptr) {
         status_ = Status::invalid_argument("IndexWriter: null env");
@@ -33,16 +35,12 @@ IndexWriter::IndexWriter(Env *env, const std::string &filename, const Compressor
         status_ = Status::invalid_argument("IndexWriter: empty filename");
         return;
     }
-    status_ = env->new_writable_file(filename, &index_file_);
-}
-
-IndexWriter::~IndexWriter() { close_index_(); }
-
-void IndexWriter::close_index_() {
-    if (index_file_ == nullptr) { return; }
-    (void)index_file_->close();
-    delete index_file_;
-    index_file_ = nullptr;
+    if (compressor_.compress != nullptr &&
+        (compressor_.id == 0 || compressor_.uncompress == nullptr || compressor_.get_uncompressed_length == nullptr)) {
+        status_ = Status::invalid_argument("IndexWriter: invalid compressor");
+        return;
+    }
+    status_ = env->new_writable_file(filename, &index_file_, buffer_size);
 }
 
 void IndexWriter::add(std::string_view key, IndexValueHandle handle, uint64_t timestamp) {
@@ -73,16 +71,16 @@ void IndexWriter::flush_block_() {
     std::string_view block = index_block_builder_.finish();
     std::string_view stored = block;
     if (compressor_.compress != nullptr) {
-        if (!compressor_.compress(block.data(), block.size(), &compressed_block_, level_)) {
-            status_ = Status::io_error(std::string_view("index writer: block compression failed"));
+        int *level = compression_level_ != nullptr ? compression_level_ : &default_compression_level_;
+        if (!compressor_.compress(block.data(), block.size(), &compressed_block_, level)) {
+            status_ = Status::io_error(std::string_view("IndexWriter: block compression failed"));
             return;
         }
         stored = compressed_block_;
     }
 
-    if (!summary_builder_.add(index_block_builder_.last_key(), static_cast<uint32_t>(offset_),
-                              static_cast<uint32_t>(stored.size()))) {
-        status_ = Status::invalid_argument("index writer: separator key too large for summary");
+    if (!summary_builder_.add(index_block_builder_.last_key(), offset_, static_cast<uint32_t>(stored.size()))) {
+        status_ = Status::invalid_argument("IndexWriter: separator key too large for summary");
         return;
     }
 
@@ -105,6 +103,10 @@ void IndexWriter::finish() {
 
     std::string_view summary = summary_builder_.finish();
     std::string_view filter = filter_builder_.finish();
+    if (block_count_ > UINT32_MAX || summary.size() > UINT32_MAX || filter.size() > UINT32_MAX) {
+        status_ = Status::invalid_argument("IndexWriter: summary or filter too large");
+        return;
+    }
 
     const uint64_t summary_offset = offset_;
     const uint32_t summary_size = static_cast<uint32_t>(summary.size());
@@ -116,17 +118,20 @@ void IndexWriter::finish() {
     if (!status_.is_ok()) { return; }
 
     char footer[kIndexFooterSize];
-    std::memcpy(footer, kIndexMagic, sizeof(kIndexMagic));
-    encode_fixed_32(footer + sizeof(uint32_t), kIndexFormatVersion);
-    encode_fixed_64(footer + 8, summary_offset);
-    encode_fixed_32(footer + 16, summary_size);
-    encode_fixed_64(footer + 20, filter_offset);
-    encode_fixed_32(footer + 28, filter_size);
-    encode_fixed_32(footer + 32, compressor_.id);
-    encode_fixed_32(footer + 36, block_size_);
-    encode_fixed_32(footer + 40, static_cast<uint32_t>(block_count_));
-    encode_fixed_32(footer + 44, filter_builder_.enabled() ? filter_id_ : 0);
-    encode_fixed_32(footer + 48, static_cast<uint32_t>(filter_builder_.size()));
+    char *ptr = footer;
+
+    std::memcpy(ptr, kIndexMagic, sizeof(kIndexMagic));
+    ptr += sizeof(kIndexMagic);
+    ptr = write_fixed_32(ptr, kIndexFormatVersion);
+    ptr = write_fixed_64(ptr, summary_offset);
+    ptr = write_fixed_32(ptr, summary_size);
+    ptr = write_fixed_64(ptr, filter_offset);
+    ptr = write_fixed_32(ptr, filter_size);
+    ptr = write_fixed_32(ptr, compressor_.compress != nullptr ? compressor_.id : 0);
+    ptr = write_fixed_32(ptr, block_size_);
+    ptr = write_fixed_32(ptr, static_cast<uint32_t>(block_count_));
+    ptr = write_fixed_32(ptr, filter_builder_.enabled() ? filter_id_ : 0);
+    ptr = write_fixed_32(ptr, static_cast<uint32_t>(filter_builder_.size()));
 
     status_ = index_file_->append(std::string_view(footer, kIndexFooterSize));
     if (status_.is_ok()) { status_ = index_file_->sync(); }

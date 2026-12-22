@@ -1,7 +1,7 @@
 # SSTable On-Disk Format
 
-This document describes the current index file format and retains the legacy
-data-block and vLog layouts until those sections are rewritten.
+This document describes the current index file format, data-block layout, and
+vLog entry format.
 
 ## Conventions
 
@@ -18,20 +18,17 @@ data-block and vLog layouts until those sections are rewritten.
   | Value  | Name         | Meaning                                                          |
   | ------ | ------------ | ---------------------------------------------------------------- |
   | `0x00` | `Tombstone`  | Key deletion marker                                              |
-  | `0x01` | `Inline`     | Value stored inline in `-Data.adb`                               |
+  | `0x01` | `Inline`     | Value stored inline in `-data.andb`                              |
   | `0x02` | `Blob`       | Verbatim value stored in a vLog file                             |
   | `0x03` | `Compressed` | vLog-only record whose value bytes are a compressed blob payload |
 
 ### File overview
 
-| File / region | Status  | Contents                                                         |
-| ------------- | ------- | ---------------------------------------------------------------- |
-| `-Index.adb`  | current | Single index file: index blocks, summary, filter, footer         |
-| `-Data.adb`   | legacy  | Framed, optionally compressed blocks of inline/tombstone records |
-| vLog files    | legacy  | Concatenated data records whose `EntryType` is `Blob`            |
-
-The legacy data and vLog layouts are preserved in the final section of this
-document until they are rewritten.
+| File / region | Contents                                                   |
+| ------------- | ---------------------------------------------------------- |
+| `-index.andb` | Single index file: index blocks, summary, filter, footer   |
+| `-data.andb`  | Framed, optionally compressed blocks, data summary, footer |
+| vLog files    | Concatenated vLog entries; no file header or footer        |
 
 ---
 
@@ -58,9 +55,9 @@ offset 0
 +------------------------------------------------------------+
 ```
 
-Index blocks are local to the file and their offsets are small enough to be
-stored as `uint32_t` in index slots and summary entries. The footer uses 64-bit
-offsets for the summary and filter regions:
+Index slots and summary entries store their file offsets as 64-bit integers and
+their sizes as 32-bit integers. The footer uses 64-bit offsets for the summary
+and filter regions:
 
 | Offset | Width | Field            | Description                                                    |
 | ------ | ----- | ---------------- | -------------------------------------------------------------- |
@@ -86,7 +83,7 @@ bodies and to read index blocks from the summary entries.
   added. On `finish()` it flushes the trailing partial block, writes the summary
   body, writes the filter body, and appends the footer.
 - `IndexReader` reads the footer first, loads the summary and filter bodies into
-  memory using the footer offsets/sizes, and constructs `SummaryReader` and
+  memory using the footer offsets/sizes, and constructs `IndexSummaryReader` and
   `FilterReader`. Index blocks are read lazily, one block at a time, using the
   offset and stored size from the summary entry.
 
@@ -108,10 +105,10 @@ block keeps its own 12-byte header. Layout and code are in
  |                           region (grows down from the end) |
  +------------------------------------------------------------+
  | Forward slot array (grows up from offset 12)               |
- |   slot[0]   : 15 bytes (detailed layout below)             |
- |   slot[1]   : 15 bytes                                     |
+ |   slot[0]   : 19 bytes (detailed layout below)             |
+ |   slot[1]   : 19 bytes                                     |
  |   ...                                                      |
- |   slot[N-1] : 15 bytes                                     |
+ |   slot[N-1] : 19 bytes                                     |
  +------------------------------------------------------------+
  |                       free space                           |
  +------------------------------------------------------------+
@@ -132,37 +129,40 @@ block keeps its own 12-byte header. Layout and code are in
 
 An empty block stores `free_space_boundary = block_size`.
 
-### Forward slot (15 bytes)
+### Forward slot (19 bytes)
 
 Slots are stored in ascending key order, immediately after the header. Slot `i`
-starts at block-local offset `12 + i * 15`.
+starts at block-local offset `12 + i * 19`.
 
 ```
- slot (15 bytes), offsets relative to the start of the slot
- +-----------------------+-----------+---------------------------+-----------------------------+--------------------+
- | key_local_offset (2B) | type (1B) | file_id/block_offset (4B) | block_size/record_size (4B) | record_offset (4B) |
- +-----------------------+-----------+---------------------------+-----------------------------+--------------------+
+ slot (19 bytes), offsets relative to the start of the slot
+ +-----------------------+-----------+---------------------------+-------------------------------+---------------------------------+
+ | key_local_offset (2B) | type (1B) | block_size/file_id (4B)   | entry_offset/record_size (4B) | block_offset/record_offset (8B) |
+ +-----------------------+-----------+---------------------------+-------------------------------+---------------------------------+
 ```
 
-| Offset | Width | Field                        | Description                                                       |
-| ------ | ----- | ---------------------------- | ----------------------------------------------------------------- |
-| 0      | 2     | `key_local_offset`           | Block-local offset of the payload entry (`key_len` field)         |
-| 2      | 1     | `type`                       | `EntryType`                                                       |
-| 3      | 4     | `file_id` / `block_offset`   | Blob: vLog file id. Inline: absolute data-block offset            |
-| 7      | 4     | `block_size` / `record_size` | Inline: stored data-block size. Blob: full record size            |
-| 11     | 4     | `record_offset`              | Inline: in-block record offset. Blob: absolute vLog record offset |
+| Offset | Width | Field                            | Description                                                                     |
+| ------ | ----- | -------------------------------- | ------------------------------------------------------------------------------- |
+| 0      | 2     | `key_local_offset`               | Block-local offset of the payload entry (`key_len` field)                       |
+| 2      | 1     | `type`                           | `EntryType`                                                                     |
+| 3      | 4     | `block_size` / `file_id`         | Inline/tombstone: stored data-block size. Blob: vLog file id                    |
+| 7      | 4     | `entry_offset` / `record_size`   | Inline/tombstone: in-block record offset. Blob: full record size                |
+| 11     | 8     | `block_offset` / `record_offset` | Inline/tombstone: absolute data-block offset. Blob: absolute vLog record offset |
 
-The fields above form `InlineValueHandle { type, block_offset, block_size, record_offset }` / `VlogValueHandle { type, file_id, record_size, record_offset }`.
-The 4-byte field and `record_offset` are interpreted by `type`:
+The fields above form `IndexValueHandle`. Inline/tombstone entries use
+`{ type, block_size, entry_offset, block_offset }`; blobs use
+`{ type, file_id, record_size, record_offset }`. The first two lanes are
+32-bit and are shared between the inline and blob interpretations; the third
+lane is a 64-bit absolute file offset. The fields are interpreted by `type`:
 
 - **Inline:** `block_offset` is the absolute offset of the
-  framed data block in `-Data.adb`, `record_offset` is the record's byte offset
+  framed data block in `-data.andb`, `entry_offset` is the record's byte offset
   inside the uncompressed block, and `block_size` is the stored block size.
 - **Blob:** `file_id` is the vLog file id, and `record_offset`, `record_size` cover the
   whole encoded record in that vLog file, starting at its header.
 
-Because a blob's absolute vLog offset is 32 bits, a vLog file is hard-capped at
-4 GiB; the same ceiling applies to `-Data.adb` through its 32-bit block offset.
+The 64-bit offset fields remove the former 4 GiB ceiling on vLog files and
+`-data.andb`.
 
 ### Backward payload entry
 
@@ -183,7 +183,7 @@ payload so the index block is self-describing.
 | Constant                 | Value                          | Meaning                |
 | ------------------------ | ------------------------------ | ---------------------- |
 | `kIndexBlockHeaderSize`  | 12 B                           | Header size            |
-| `kIndexSlotSize`         | 15 B                           | Fixed slot size        |
+| `kIndexSlotSize`         | 19 B                           | Fixed slot size        |
 | `kDefaultIndexBlockSize` | 4096 B                         | Default segment size   |
 | `kIndexBlockAlignment`   | 4096 B                         | Segment size alignment |
 | `kMinIndexBlockSize`     | 4096 B                         | Minimum segment size   |
@@ -194,7 +194,7 @@ payload so the index block is self-describing.
   multiple. The uncompressed segment is always exactly this size.
 - `key_local_offset` is 16-bit, so every payload offset (and therefore the whole
   addressable segment) must fit in `uint16_t`.
-- An entry consumes `15 + 2 + key_size + 8` bytes (slot plus payload). The block
+- An entry consumes `19 + 2 + key_size + 8` bytes (slot plus payload). The block
   is sealed when the next entry would not fit or would push
   `free_space_boundary` beyond `UINT16_MAX`.
 - On disk, a block may be compressed. The summary entry records the stored
@@ -205,32 +205,32 @@ payload so the index block is self-describing.
 ### Index iterator value (in-memory only)
 
 `IndexBlockReader::new_iterator()` exposes each entry's value as a packed
-21-byte record (not stored in this form on disk):
+25-byte record (not stored in this form on disk):
 
 ```
- +-----------+---------------------------+-----------------------------+-------------------+----------------+
- | type (1B) | file_id/block_offset (4B) | record_size/block_size (4B) | record_offset (4B) | timestamp(8B) |
- +-----------+---------------------------+-----------------------------+-------------------+----------------+
+ +-----------+---------------------------+-------------------------------+----------------------+----------+---------------+
+ | type (1B) | block_size/file_id (4B)   | entry_offset/record_size (4B) | block_offset/record_offset (8B) | timestamp(8B) |
+ +-----------+---------------------------+-------------------------------+----------------------+----------+---------------+
 ```
 
 ---
 
 ## 3. Summary
 
-The summary is a body-only section inside `-Index.adb` (**no trailer, magic,
+The summary is a body-only section inside `-index.andb` (**no trailer, magic,
 version, CRC, compressor id, block size, or entry count in the section itself**).
 Metadata lives in the footer. One entry is written per index block, in ascending
 key order, mapping the block's greatest key to its location in the index blocks
-region. Layout and code are in `src/sstable/summary.{h,cc}`.
+region. Layout and code are in `src/sstable/index_summary.{h,cc}`.
 
 ### Entry
 
-| Width     | Field          | Description                                               |
-| --------- | -------------- | --------------------------------------------------------- |
-| 2B        | `key_len`      | `uint16_t` length of the separator key                    |
-| `key_len` | `key_bytes`    | Greatest key in the referenced index block                |
-| 4B        | `block_offset` | Absolute byte offset of the block in the index file       |
-| 4B        | `stored_size`  | On-disk byte length of the stored block at `block_offset` |
+| Width     | Field          | Description                                                          |
+| --------- | -------------- | -------------------------------------------------------------------- |
+| 2B        | `key_len`      | `uint16_t` length of the separator key                               |
+| `key_len` | `key_bytes`    | Greatest key in the referenced index block                           |
+| 8B        | `block_offset` | `uint64_t` absolute byte offset of the block in the index file       |
+| 4B        | `stored_size`  | `uint32_t` on-disk byte length of the stored block at `block_offset` |
 
 Readers seek by taking the first entry whose key is `>= target`. A missing entry
 means the target is past the last block. Entries are not individually
@@ -240,7 +240,7 @@ checksummed. A malformed or truncated entry invalidates the summary.
 
 ## 4. Filter
 
-The filter is a body-only section inside `-Index.adb` (**no header or trailer**).
+The filter is a body-only section inside `-index.andb` (**no header or trailer**).
 It stores one membership filter for the whole table, built from the distinct user
 keys in ascending order (consecutive duplicates dropped). Layout and code are in
 `src/sstable/filter.{h,cc}`.
@@ -273,106 +273,138 @@ Notes:
 
 ---
 
-# Legacy Data and vLog Layouts (Pending Rewrite)
+## 5. Data Blocks
 
-> The layouts below are retained from the previous separate-file design until
-> the data-block and vLog sections are rewritten.
+`-data.andb` is a run of framed data blocks produced by `DataBlockBuilder` and
+parsed by `DataBlockReader`; layout and code are in
+`src/sstable/data_block.{h,cc}`. Each block is self-contained: the builder
+compresses the whole record payload and writes the header before returning the
+finished block through `finish()`.
 
-`-Data.adb` and the vLog use the **same record format**. An inline index slot
-addresses a framed data block by `(block_offset, stored_size)` plus the record's
-`in_block_offset`; the record header starts at that in-block offset. A blob's
-index slot addresses the complete vLog record by
-`(file_id, record_offset, record_size)`.
+### Block header (16 bytes)
 
-### vLog/Data file header
+| Offset | Width | Field               | Description                                               |
+| ------ | ----- | ------------------- | --------------------------------------------------------- |
+| 0      | 4B    | `crc32`             | Masked CRC32 over bytes 4 through the end of the block    |
+| 4      | 4B    | `compressor_id`     | `Compressor::id`; `0` = verbatim payload                  |
+| 8      | 4B    | `uncompressed_size` | `uint32_t` byte length of the uncompressed record payload |
+| 12     | 4B    | `entry_count`       | `uint32_t` number of records in the payload               |
 
-Every vLog/Data file starts with a fixed 16-byte header before its first record. It
-records/blocks the codec used by `Compressed` records/blocks in that file, so changing the
-codec option never makes an existing vLog/data-block unreadable. Records/blocks stored
-verbatim may coexist with compressed records/blocks in the same file.
+The header is followed immediately by the stored payload: the codec output when
+`compressor_id != 0`, otherwise the plain payload. Each block carries its codec
+id, so readers resolve the codec from the block header without needing a data
+file footer. A block with `compressor_id = 0` stores an uncompressed payload
+whose length equals `uncompressed_size`.
+
+### Block payload
+
+The uncompressed payload is a concatenation of whole key/value records with no
+padding or per-block index:
 
 ```
-offset 0
-+------------+----------------+--------------+-------------------------------+
-| crc32 (4B) | magic (4B)     | version (4B) | codec (4B)                    |
-|            | "ANVL"/ "ANDB" | 1            | Compressor::id (0 = verbatim) |
-+------------+----------------+--------------+-------------------------------+
-             |<--------------------- CRC-covered-region --------------------->|
++---------------+-----------+----------------+-------------+
+| key_len (2B)  | key_bytes | value_len (4B) | value_bytes |
++---------------+-----------+----------------+-------------+
 ```
 
-- The masked CRC32 covers the magic, version, and codec fields.
-- `codec` is a `Compressor::id` (for example `0x2001` for Zstd); `0` means no
-  codec is configured for the file, and a `Compressed` record/blocks is then invalid.
-- Readers load this header once when they open the file and cache the resolved
-  codec alongside the descriptor; record resolution never re-reads it.
-- The first record starts at `kVLogFileHeaderSize` (16). `VersionSet` vLog
-  head/tail offsets are physical file offsets and therefore account for it.
+| Field         | Width       | Description                             |
+| ------------- | ----------- | --------------------------------------- |
+| `key_len`     | 2B          | `uint16_t` byte length of `key_bytes`   |
+| `key_bytes`   | `key_len`   | User key                                |
+| `value_len`   | 4B          | `uint32_t` byte length of `value_bytes` |
+| `value_bytes` | `value_len` | Raw value bytes                         |
+
+- `key_len` is limited to `UINT16_MAX`; `value_len` is limited to `UINT32_MAX`.
+- `entry_count` must equal the number of records parsed from the payload.
+- `uncompressed_size` is the byte length of the concatenated records and is
+  bounded by `kMaxDataBlockSize` (4 MiB). The builder's default target size is
+  `kDefaultDataBlockSize` (16 KiB), including the 16-byte header.
+- An index slot's `block_offset` points at the block header and its
+  `block_size` is the total stored size (header plus stored payload, also
+  returned by `DataBlockBuilder::total_size()`). The slot's `entry_offset` is
+  the record's `in_block_offset` inside the uncompressed payload, i.e. the
+  block-local offset of its `key_len` field; `DataBlockReader::find_offset()`
+  resolves it.
+- `DataBlockReader` validates the CRC, resolves the codec from `compressor_id`
+  and decompresses when it is non-zero, parses all records, and exposes them in
+  order. It provides key binary search (`lower_bound()`), offset lookup
+  (`find_offset()`), and a bidirectional `Iterator` over its entries.
+
+### Data summary and footer
+
+`-data.andb` ends with a data summary and a 28-byte footer, analogous to the
+index file:
+
+```
+[data blocks ...][data summary][footer]
+```
+
+The data summary has the same entry layout as the index summary, but each entry
+maps a block's greatest key to the block's absolute `block_offset` and stored
+`stored_size` in `-data.andb`. The footer is:
+
+| Offset | Width | Field            | Description                                           |
+| ------ | ----- | ---------------- | ----------------------------------------------------- |
+| 0      | 4B    | `magic`          | ASCII `ANDD`                                          |
+| 4      | 4B    | `version`        | Currently `2`                                         |
+| 8      | 8B    | `summary_offset` | Absolute byte offset of the data summary body         |
+| 16     | 4B    | `summary_size`   | Data summary body byte length                         |
+| 20     | 4B    | `compressor_id`  | Block codec id recorded by the writer; `0` = verbatim |
+| 24     | 4B    | `block_count`    | Number of data blocks, equal to summary entry count   |
+
+`DataReader` loads the summary on open and uses it to locate blocks for
+`DataReaderIterator`; `DataWriter` records each block's last key before
+resetting the block builder.
 
 ---
 
-## Legacy vLog Record
+## 6. vLog Files
 
-Used by `-Data.adb` and the WiscKey value log. Encode/decode lives in
-`src/sstable/data_record.{h,cc}` and is shared by `RecordWriter`,
-`RecordReader`, and `RecordBufferReader`.
+A vLog file is a plain concatenation of self-contained vLog entries. There is
+**no file header, no file footer, and no file-level framing**. Encode/decode
+lives in `src/sstable/vlog.h` (`encode_vlog` / `parse_vlog`). A blob index slot
+addresses one complete encoded entry by `(file_id, record_offset, record_size)`.
+
+### vLog entry
 
 ```
- offset 0
- +------------+----------------+-----------+--------------------+---------------+-----------+---------------------+-------------+
- | crc32 (4B) | timestamp (8B) | type (1B) | is_compressed (1B) | key_size (2B) | key_bytes | value_size (varint) | value_bytes |
- +------------+----------------+-----------+--------------------+---------------+-----------+---------------------+-------------+
-              |<--------------------------------------------- CRC-covered region ---------------------------------------------->|
+ +------------+----------------+-----------+---------------------+---------------+-----------+-----------------+-------------+
+ | crc32 (4B) | timestamp (8B) | type (1B) | compressor::id (4B) | key_size (2B) | key_bytes | value_size (4B) | value_bytes |
+ +------------+----------------+-----------+---------------------+---------------+-----------+-----------------+-------------+
+              |<------------------------------------------- CRC-covered region --------------------------------------------->|
 ```
 
-| Field           | Width        | Description                                                      |
-| --------------- | ------------ | ---------------------------------------------------------------- |
-| `crc32`         | 4B           | Masked CRC32 over every byte after this field                    |
-| `timestamp`     | 8B           | `uint64_t`, record timestamp                                     |
-| `type`          | 1B           | `EntryType` (`0x0` tombstone, `0x1` inline, `0x2` blob)          |
-| `is_compressed` | 1B           | `bool` flag (`true` compressed, `false` not-compressed)          |
-| `key_size`      | 2B           | `uint16_t`, byte length of `key_bytes`                           |
-| `key_bytes`     | `key_size`   | User key                                                         |
-| `value_size`    | 1–5B         | `varint32`, byte length of `value_bytes`                         |
-| `value_bytes`   | `value_size` | Raw value, or the compressed payload if `is_compressed` = `true` |
+The `value_size` and `value_bytes` fields are present only for non-tombstone
+entries.
+
+| Field           | Width        | Description                                                               |
+| --------------- | ------------ | ------------------------------------------------------------------------- |
+| `crc32`         | 4B           | Masked CRC32 over every byte after this field                             |
+| `timestamp`     | 8B           | `uint64_t`, entry timestamp                                               |
+| `type`          | 1B           | `EntryType` (`0x0` tombstone, `0x1` inline, `0x2` blob, `0x3` compressed) |
+| `compressor_id` | 4B           | `Compressor::id` of the stored value; `0x0` = verbatim                    |
+| `key_size`      | 2B           | `uint16_t`, byte length of `key_bytes`                                    |
+| `key_bytes`     | `key_size`   | User key                                                                  |
+| `value_size`    | 4B           | `uint32_t`, byte length of `value_bytes` (omitted for tombstones)         |
+| `value_bytes`   | `value_size` | Raw value, or compressed value bytes when `compressor_id != 0x0`          |
 
 Notes:
 
-- The CRC is computed over `timestamp` through the end of `value_bytes`
-  (everything after the CRC field) and then written into the leading field.
-- `key_size` is limited to `kDataRecordMaxKeySize = 65535`.
-- `value_size` is limited to `UINT32_MAX`.
-- Encoded length:
-  `14 + 2 + key_size + varint_len(value_size) + value_size`.
-- For `is_compressed` = `true`, `value_size` and `value_bytes` describe the stored compressed
-  payload; the CRC covers those stored bytes, and the uncompressed length comes
-  from the codec in the vLog file header.
-- Records are concatenated with no padding; a reader walks them by decoding one
-  record and advancing by its encoded length.
-
----
-
-## Legacy Data Blocks
-
-`-Data.adb` is a run of whole-record blocks. `DataBlockBuilder` groups records
-until the target size is reached (a block is never split inside a record and may
-exceed the target by one record). `TableBuilder` compresses each block with the
-table's data codec and appends it with a 8-byte header:
-
-```
- +------------+-------------------+------------------------+--------------------+
- | crc32 (4B) | is_compressed(1B) | uncompressed_size (4B) | stored block bytes |
- +------------+-------------------+------------------------+--------------------+
-              |<---------------------- CRC-covered-region --------------------->|
-```
-
-- `stored block bytes` are the codec output when the summary's
-  `data_compressor_id` is nonzero, otherwise the plain block.
-- Blocks are not padded; `stored_size` is carried by every index slot that points
-  into the block, including the 4-byte header.
-- The uncompressed block is a concatenation of data records, with no
-  per-block record index: the index slot carries the record's in-block offset.
-- `data_block_size` in the summary is the writer's target; it is not a hard
-  decoded-size limit. Readers reject a decoded block larger than 64 MiB
-  (`kMaxDataBlockSize`) to bound allocation.
+- `parse_vlog` parses exactly one entry from the supplied view and rejects
+  trailing bytes.
+- Tombstone entries omit `value_size` and `value_bytes`; their encoded size is
+  `17 + 2 + key_size`.
+- Non-tombstone entries are
+  `17 + 2 + key_size + 4 + value_size` bytes.
+- `key_size` is limited to `UINT16_MAX` and `value_size` to `UINT32_MAX`.
+- `encode_vlog` compresses the value when an active compressor is configured and
+  the compressed form is strictly smaller; otherwise the value is stored
+  verbatim with `compressor_id = 0`.
+- If `compressor_id != 0`, `value_size` and `value_bytes` describe the stored
+  compressed payload and the CRC covers those stored bytes. `parse_vlog` resolves
+  the codec by id, reads the uncompressed length from the codec, and decompresses
+  the value.
+- Entries are concatenated with no padding. A reader walks a vLog file by
+  decoding one entry and advancing by its encoded length.
 
 ---

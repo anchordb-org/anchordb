@@ -22,7 +22,7 @@
 #include "anchordb/iterator.h"
 #include "anchordb/status.h"
 #include "sstable/filter.h"
-#include "sstable/summary.h"
+#include "sstable/index_summary.h"
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -36,7 +36,11 @@ class IndexReader {
     IndexReader(Env *env, const std::string &filename, const Comparator &comparator = Comparator{},
                 const Compressor &compressor = Compressor{}, const Filter &filter = Filter{});
 
-    ~IndexReader();
+    ~IndexReader() {
+        delete summary_;
+        delete filter_;
+        delete index_file_;
+    }
 
     IndexReader(const IndexReader &) = delete;
     IndexReader &operator=(const IndexReader &) = delete;
@@ -46,7 +50,7 @@ class IndexReader {
     size_t block_count() const { return summary_ == nullptr ? 0 : summary_->size(); }
     size_t block_size() const { return block_size_; }
     uint32_t compressor_id() const { return compressor_id_; }
-    bool key_may_match(std::string_view key) const;
+    bool key_may_match(std::string_view key) const { return filter_ == nullptr || filter_->key_may_match(key); }
 
     Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
@@ -62,7 +66,7 @@ class IndexReader {
     uint32_t compressor_id_ = 0;
     uint32_t block_size_ = 0;
     std::string summary_buffer_;
-    SummaryReader *summary_ = nullptr;
+    IndexSummaryReader *summary_ = nullptr;
     std::string filter_buffer_;
     FilterReader *filter_ = nullptr;
     Status status_;

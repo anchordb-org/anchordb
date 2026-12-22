@@ -12,13 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "anchordb/anchordb_namespace.h"
 #include "coding.h"
 #include <cstdint>
 #include <cstring>
 
-#include "anchordb/anchordb_namespace.h"
-
 namespace ANCHORDB_NAMESPACE {
+
+inline uint16_t unaligned_load_16(const char *p) {
+    uint16_t result;
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    std::memcpy(&result, p, sizeof(result));
+#else
+    const uint8_t *ptr = reinterpret_cast<const uint8_t *>(p);
+    result = static_cast<uint16_t>(ptr[0]) | (static_cast<uint16_t>(ptr[1]) << 8);
+#endif
+    return result;
+}
 
 inline uint32_t unaligned_load_32(const char *p) {
     uint32_t result;
@@ -44,6 +54,16 @@ inline uint64_t unaligned_load_64(const char *p) {
              (static_cast<uint64_t>(ptr[6]) << 48) | (static_cast<uint64_t>(ptr[7]) << 56);
 #endif
     return result;
+}
+
+inline void unaligned_store_16(char *p, uint16_t v) {
+#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
+    std::memcpy(p, &v, sizeof(v));
+#else
+    uint8_t *ptr = reinterpret_cast<uint8_t *>(p);
+    ptr[0] = static_cast<uint8_t>(v);
+    ptr[1] = static_cast<uint8_t>(v >> 8);
+#endif
 }
 
 inline void unaligned_store_32(char *p, uint32_t v) {
@@ -74,68 +94,59 @@ inline void unaligned_store_64(char *p, uint64_t v) {
 #endif
 }
 
-// Encodes a 16-bit unsigned integer in little-endian byte order.
-// Writes exactly 2 bytes to dst.
-void encode_fixed_16(char *dst, uint16_t value) {
-#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-    std::memcpy(dst, &value, sizeof(value));
-#else
-    uint8_t *ptr = reinterpret_cast<uint8_t *>(dst);
-    ptr[0] = static_cast<uint8_t>(value);
-    ptr[1] = static_cast<uint8_t>(value >> 8);
-#endif
-}
-
-// Encodes a 32-bit unsigned integer in little-endian byte order.
-// Writes exactly 4 bytes to dst.
+void encode_fixed_16(char *dst, uint16_t value) { unaligned_store_16(dst, value); }
 void encode_fixed_32(char *dst, uint32_t value) { unaligned_store_32(dst, value); }
-
-// Encodes a 64-bit unsigned integer in little-endian byte order.
-// Writes exactly 8 bytes to dst.
 void encode_fixed_64(char *dst, uint64_t value) { unaligned_store_64(dst, value); }
 
-// Decodes a 16-bit unsigned integer from a little-endian byte sequence.
-uint16_t decode_fixed_16(const char *src) {
-    uint16_t result;
-#if defined(__BYTE_ORDER__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)
-    std::memcpy(&result, src, sizeof(result));
-#else
-    const uint8_t *ptr = reinterpret_cast<const uint8_t *>(src);
-    result = static_cast<uint16_t>(ptr[0]) | (static_cast<uint16_t>(ptr[1]) << 8);
-#endif
+char *write_fixed_16(char *dst, uint16_t value) {
+    encode_fixed_16(dst, value);
+    return dst + sizeof(value);
+}
+char *write_fixed_32(char *dst, uint32_t value) {
+    encode_fixed_32(dst, value);
+    return dst + sizeof(value);
+}
+char *write_fixed_64(char *dst, uint64_t value) {
+    encode_fixed_64(dst, value);
+    return dst + sizeof(value);
+}
+
+uint16_t decode_fixed_16(const char *&src) {
+    uint16_t result = unaligned_load_16(src);
+    src += sizeof(result);
     return result;
 }
 
-// Decodes a 32-bit unsigned integer from a little-endian byte sequence.
-uint32_t decode_fixed_32(const char *src) { return unaligned_load_32(src); }
+uint32_t decode_fixed_32(const char *&src) {
+    uint32_t result = unaligned_load_32(src);
+    src += sizeof(result);
+    return result;
+}
 
-// Decodes a 64-bit unsigned integer from a little-endian byte sequence.
-uint64_t decode_fixed_64(const char *src) { return unaligned_load_64(src); }
+uint64_t decode_fixed_64(const char *&src) {
+    uint64_t result = unaligned_load_64(src);
+    src += sizeof(result);
+    return result;
+}
 
-// Appends a 2-byte little-endian encoding of value to *dst.
 void put_fixed_16(std::string *dst, uint16_t value) {
     char buf[sizeof(value)];
     encode_fixed_16(buf, value);
     dst->append(buf, sizeof(buf));
 }
 
-// Appends a 4-byte little-endian encoding of value to *dst.
 void put_fixed_32(std::string *dst, uint32_t value) {
     char buf[sizeof(value)];
     encode_fixed_32(buf, value);
     dst->append(buf, sizeof(buf));
 }
 
-// Appends an 8-byte little-endian encoding of value to *dst.
 void put_fixed_64(std::string *dst, uint64_t value) {
     char buf[sizeof(value)];
     encode_fixed_64(buf, value);
     dst->append(buf, sizeof(buf));
 }
 
-// Encodes v as a varint32 using base-128 little-endian.
-// Each byte: lower 7 bits = data, MSB = continuation (1 = more bytes follow).
-// Returns a pointer just past the last byte written.
 char *encode_varint_32(char *dst, uint32_t v) {
     uint8_t *ptr = reinterpret_cast<uint8_t *>(dst);
     static const int B = 128;
@@ -163,8 +174,6 @@ char *encode_varint_32(char *dst, uint32_t v) {
     return reinterpret_cast<char *>(ptr);
 }
 
-// Encodes v as a varint64 using base-128 little-endian.
-// Same scheme as varint32 but can produce up to 10 bytes.
 char *encode_varint_64(char *dst, uint64_t v) {
     uint8_t *ptr = reinterpret_cast<uint8_t *>(dst);
     static const uint8_t B = 128;
@@ -242,7 +251,6 @@ char *encode_varint_64(char *dst, uint64_t v) {
         return reinterpret_cast<char *>(ptr + 9);
     }
 
-    // 10-byte fallback for values >= 2^63 (e.g. max uint64_t)
     ptr[0] = static_cast<uint8_t>(v | B);
     ptr[1] = static_cast<uint8_t>((v >> 7) | B);
     ptr[2] = static_cast<uint8_t>((v >> 14) | B);
@@ -256,7 +264,6 @@ char *encode_varint_64(char *dst, uint64_t v) {
     return reinterpret_cast<char *>(ptr + 10);
 }
 
-// Appends a varint32 encoding of value to *dst.
 void put_varint_32(std::string *dst, uint32_t value) {
     int size = 5;
     char buf[size];
@@ -264,7 +271,6 @@ void put_varint_32(std::string *dst, uint32_t value) {
     dst->append(buf, ptr - buf);
 }
 
-// Appends a varint64 encoding of value to *dst.
 void put_varint_64(std::string *dst, uint64_t value) {
     int size = 10;
     char buf[size];
@@ -272,7 +278,6 @@ void put_varint_64(std::string *dst, uint64_t value) {
     dst->append(buf, ptr - buf);
 }
 
-// Returns the number of bytes required to encode v as a varint.
 int varint_len(uint64_t v) {
     int len = 1;
     while (v >= 128) {
@@ -321,13 +326,13 @@ const char *get_varint_32_ptr_fallback(const char *p, const char *limit, uint32_
 
     if (ptr >= lim) return nullptr;
     uint32_t b4 = *ptr++;
-    result |= b4 << 28; // 5th byte holds the remaining bits
+    result |= b4 << 28;
     if ((b4 & 0x80) == 0) {
         *value = result;
         return reinterpret_cast<const char *>(ptr);
     }
 
-    return nullptr; // Corrupted varint (spans > 5 bytes for uint32)
+    return nullptr;
 }
 
 const char *get_varint_64_ptr_fallback(const char *p, const char *limit, uint64_t *value) {
@@ -336,7 +341,6 @@ const char *get_varint_64_ptr_fallback(const char *p, const char *limit, uint64_
 
     if (ptr >= lim) return nullptr;
 
-    // Unroll the first 3 bytes (handles values up to ~2 million)
     uint64_t b0 = *ptr++;
     uint64_t result = b0 & 0x7f;
     if ((b0 & 0x80) == 0) {
@@ -360,7 +364,6 @@ const char *get_varint_64_ptr_fallback(const char *p, const char *limit, uint64_
         return reinterpret_cast<const char *>(ptr);
     }
 
-    // Hybrid loop fallback for bytes 4 through 10
     uint32_t shift = 21;
     while (ptr < lim && shift <= 63) {
         uint64_t b = *ptr++;
@@ -372,7 +375,7 @@ const char *get_varint_64_ptr_fallback(const char *p, const char *limit, uint64_
         shift += 7;
     }
 
-    return nullptr; // Corrupted varint or buffer overflow
+    return nullptr;
 }
 
 const char *get_varint_32_ptr(const char *p, const char *limit, uint32_t *value) {

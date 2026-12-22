@@ -7,6 +7,8 @@
 > [!WARNING]
 > **`src/sstable/` and `src/db/` are work in progress and not ready to be read or relied on.** Their interfaces, on-disk formats, and invariants are still in flux. Notes here about them are best-effort and may lag the code.
 
+- **Active SSTable components:** `IndexBlock{Builder,Reader}`, `Index{Writer,Reader}`, `DataBlock{Builder,Reader}`, `Data{Writer,Reader}`, `Summary{Builder,Reader}`, and `Filter{Builder,Reader}`. The rest of `src/sstable/` is stale until stated otherwise.
+- **Stale `src/db/` code:** all uncommitted code under `src/db/` is considered stale for now.
 - **No public `db.h` and no DB facade.** `include/anchordb/` holds only primitive interfaces; nothing opens a database or drives compaction.
 - **Implemented in `src/db/`:** `db_format.h`, `flush`, `BlobResolver`, `ResolvingIterator`, `EntryIterator`, WAL (`wal.h`, `log.cc/.h`), `manifest`, and versioning (`version`, `version_edit`, `version_set`, `file_metadata`).
 - **Present but unfinished:** `MergeScan` (forward-only merge over memtables + SSTables) and `CompactionScan` (forward-only compaction input scan; `ResolveAndRewrite` unimplemented).

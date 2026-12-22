@@ -21,7 +21,8 @@
 #include "anchordb/status.h"
 #include "sstable/filter.h"
 #include "sstable/index_block.h"
-#include "sstable/summary.h"
+#include "sstable/index_summary.h"
+#include "sstable/sstable_common.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -40,11 +41,11 @@ inline constexpr size_t kIndexFooterSize =
 
 class IndexWriter {
   public:
-    IndexWriter(Env *env, const std::string &filename, const Compressor &compressor, const Filter &filter,
-                int *compression_level = nullptr, size_t block_size = kDefaultIndexBlockSize,
-                size_t max_key_size = kDefaultMaxKeySize);
+    IndexWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
+                const Filter &filter, int *compression_level = nullptr, size_t block_size = kDefaultIndexBlockSize,
+                size_t max_key_size = kKeyMaxSize);
 
-    ~IndexWriter();
+    ~IndexWriter() { close_index_(); }
 
     IndexWriter(const IndexWriter &) = delete;
     IndexWriter &operator=(const IndexWriter &) = delete;
@@ -57,15 +58,21 @@ class IndexWriter {
 
   private:
     void flush_block_();
-    void close_index_();
+    void close_index_() {
+        if (index_file_ == nullptr) { return; }
+        (void)index_file_->close();
+        delete index_file_;
+        index_file_ = nullptr;
+    }
 
     WritableFile *index_file_ = nullptr;
     uint32_t block_size_;
     uint32_t filter_id_;
     Compressor compressor_;
-    int *level_ = nullptr;
+    int default_compression_level_ = 1;
+    int *compression_level_ = nullptr;
     IndexBlockBuilder index_block_builder_;
-    SummaryBuilder summary_builder_;
+    IndexSummaryBuilder summary_builder_;
     FilterBuilder filter_builder_;
     std::string compressed_block_;
     uint64_t offset_{0};

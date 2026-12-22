@@ -20,6 +20,7 @@
 #include "db/db_format.h"
 #include "file/util.h"
 #include "memory/aligned_buffer.h"
+#include "sstable/sstable_common.h"
 #include "util/coding.h"
 #include "util/crc32.h"
 #include <cstddef>
@@ -33,6 +34,8 @@ inline constexpr size_t kDefaultIndexBlockSize = 4096;             // 4KB
 inline constexpr size_t kIndexBlockAlignment = kDirectIoAlignment; // 4KB
 inline constexpr size_t kMinIndexBlockSize = kIndexBlockAlignment; // 4KB
 inline constexpr size_t kMaxIndexBlockSize = 64 * 1024;            // 64KB
+inline constexpr size_t kIndexBlockHeaderSize = 12;                // 12B
+inline constexpr size_t kIndexSlotSize = 19;                       // 19B
 
 // Clamps `block_size` to [kMinIndexBlockSize, kMaxIndexBlockSize] and rounds it
 // up to a kIndexBlockAlignment multiple.  Shared by the writer and reader.
@@ -43,51 +46,47 @@ inline size_t round_index_block_size(size_t block_size) noexcept {
     return aligned > kMaxIndexBlockSize ? kMaxIndexBlockSize : aligned;
 }
 
-// Fixed on-disk sizes of the index block layout.
-inline constexpr size_t kIndexBlockHeaderSize = 12;
-inline constexpr size_t kIndexSlotSize = 15;
-
 struct IndexValueHandle {
   public:
     constexpr IndexValueHandle() noexcept = default;
 
-    static constexpr IndexValueHandle make(EntryType type, uint32_t lane_a, uint32_t lane_b,
-                                           uint32_t record_offset) noexcept {
-        return IndexValueHandle{type, lane_a, lane_b, record_offset};
+    static constexpr IndexValueHandle make(EntryType type, uint32_t lane_a, uint32_t lane_b, uint64_t lane_c) noexcept {
+        return IndexValueHandle{type, lane_a, lane_b, lane_c};
     }
 
-    static constexpr IndexValueHandle make_inline(uint32_t block_offset, uint32_t block_size,
-                                                  uint32_t record_offset) noexcept {
-        return make(EntryType::Inline, block_offset, block_size, record_offset);
+    static constexpr IndexValueHandle make_inline(uint32_t block_size, uint32_t entry_offset,
+                                                  uint64_t block_offset) noexcept {
+        return make(EntryType::Inline, block_size, entry_offset, block_offset);
     }
 
     static constexpr IndexValueHandle make_blob(uint32_t file_id, uint32_t record_size,
-                                                uint32_t record_offset) noexcept {
+                                                uint64_t record_offset) noexcept {
         return make(EntryType::Blob, file_id, record_size, record_offset);
     }
 
     static constexpr IndexValueHandle make_tombstone() noexcept { return make(EntryType::Tombstone, 0, 0, 0); }
 
     constexpr EntryType type() const noexcept { return type_; }
-    constexpr uint32_t block_offset() const noexcept { return lane_a_; }
-    constexpr uint32_t block_size() const noexcept { return lane_b_; }
+    constexpr uint32_t block_size() const noexcept { return lane_a_; }
     constexpr uint32_t file_id() const noexcept { return lane_a_; }
+    constexpr uint32_t entry_offset() const noexcept { return lane_b_; }
     constexpr uint32_t record_size() const noexcept { return lane_b_; }
-    constexpr uint32_t record_offset() const noexcept { return record_offset_; }
+    constexpr uint64_t block_offset() const noexcept { return lane_c_; }
+    constexpr uint64_t record_offset() const noexcept { return lane_c_; }
 
   private:
-    constexpr IndexValueHandle(EntryType type, uint32_t lane_a, uint32_t lane_b, uint32_t record_offset) noexcept
-        : type_(type), lane_a_(lane_a), lane_b_(lane_b), record_offset_(record_offset) {}
+    constexpr IndexValueHandle(EntryType type, uint32_t lane_a, uint32_t lane_b, uint64_t lane_c) noexcept
+        : type_(type), lane_a_(lane_a), lane_b_(lane_b), lane_c_(lane_c) {}
 
     EntryType type_ = EntryType::Inline;
     uint32_t lane_a_ = 0;
     uint32_t lane_b_ = 0;
-    uint32_t record_offset_ = 0;
+    uint64_t lane_c_ = 0;
 };
 
 class IndexBlockBuilder {
   public:
-    explicit IndexBlockBuilder(size_t block_size = kDefaultIndexBlockSize, size_t max_key_size = kDefaultMaxKeySize)
+    explicit IndexBlockBuilder(size_t block_size = kDefaultIndexBlockSize, size_t max_key_size = kKeyMaxSize)
         : block_size_(round_index_block_size(block_size)), requested_max_key_size_(max_key_size),
           buffer_(new char[block_size_]), free_space_boundary_(block_size_) {}
 
@@ -112,7 +111,7 @@ class IndexBlockBuilder {
         if (last_entry_offset_ < 0) { return std::string_view(); }
         const char *entry = buffer_ + last_entry_offset_;
         const uint16_t key_len = decode_fixed_16(entry);
-        return std::string_view(entry + sizeof(uint16_t), key_len);
+        return std::string_view(entry, key_len);
     }
 
     std::string_view finish() noexcept {
@@ -150,7 +149,7 @@ class IndexBlockBuilder {
 
 // Size of the iterator value() record (see SSTABLE_FORMAT.md)
 inline constexpr size_t kIndexValueSize =
-    sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint64_t);
+    sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(uint64_t);
 
 struct IndexBlockEntry {
     std::string_view key;

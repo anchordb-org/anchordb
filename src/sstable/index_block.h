@@ -19,175 +19,99 @@
 #include "anchordb/iterator.h"
 #include "db/db_format.h"
 #include "file/util.h"
-#include "memory/aligned_buffer.h"
 #include "sstable/sstable_common.h"
-#include "util/coding.h"
-#include "util/crc32.h"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
-#include <sys/types.h>
+#include <vector>
 
 namespace ANCHORDB_NAMESPACE {
 
-inline constexpr size_t kDefaultIndexBlockSize = 4096;             // 4KB
-inline constexpr size_t kIndexBlockAlignment = kDirectIoAlignment; // 4KB
-inline constexpr size_t kMinIndexBlockSize = kIndexBlockAlignment; // 4KB
-inline constexpr size_t kMaxIndexBlockSize = 64 * 1024;            // 64KB
-inline constexpr size_t kIndexBlockHeaderSize = 12;                // 12B
-inline constexpr size_t kIndexSlotSize = 19;                       // 19B
+inline constexpr size_t kDefaultIndexBlockSize = 4096;
+inline constexpr size_t kIndexBlockAlignment = kDirectIoAlignment;
+inline constexpr size_t kMinIndexBlockSize = kIndexBlockAlignment;
+inline constexpr size_t kMaxIndexBlockSize = 64 * 1024;
+inline constexpr size_t kIndexBlockFooterSize = 2 * sizeof(uint32_t);
 
-// Clamps `block_size` to [kMinIndexBlockSize, kMaxIndexBlockSize] and rounds it
-// up to a kIndexBlockAlignment multiple.  Shared by the writer and reader.
 inline size_t round_index_block_size(size_t block_size) noexcept {
     if (block_size < kMinIndexBlockSize) { block_size = kMinIndexBlockSize; }
     if (block_size > kMaxIndexBlockSize) { block_size = kMaxIndexBlockSize; }
-    const size_t aligned = round_up(block_size, kIndexBlockAlignment);
+    const size_t aligned = static_cast<size_t>(align_up(block_size));
     return aligned > kMaxIndexBlockSize ? kMaxIndexBlockSize : aligned;
 }
 
-struct IndexValueHandle {
-  public:
-    constexpr IndexValueHandle() noexcept = default;
+struct IndexBlockEntry {
+    std::string_view key;
+    EntryType type = EntryType::Tombstone;
+    uint64_t timestamp = 0;
+    uint64_t data_block_offset = 0;
+    uint64_t data_block_size = 0;
+    uint32_t data_slot_index = 0;
 
-    static constexpr IndexValueHandle make(EntryType type, uint32_t lane_a, uint32_t lane_b, uint64_t lane_c) noexcept {
-        return IndexValueHandle{type, lane_a, lane_b, lane_c};
-    }
-
-    static constexpr IndexValueHandle make_inline(uint32_t block_size, uint32_t entry_offset,
-                                                  uint64_t block_offset) noexcept {
-        return make(EntryType::Inline, block_size, entry_offset, block_offset);
-    }
-
-    static constexpr IndexValueHandle make_blob(uint32_t file_id, uint32_t record_size,
-                                                uint64_t record_offset) noexcept {
-        return make(EntryType::Blob, file_id, record_size, record_offset);
-    }
-
-    static constexpr IndexValueHandle make_tombstone() noexcept { return make(EntryType::Tombstone, 0, 0, 0); }
-
-    constexpr EntryType type() const noexcept { return type_; }
-    constexpr uint32_t block_size() const noexcept { return lane_a_; }
-    constexpr uint32_t file_id() const noexcept { return lane_a_; }
-    constexpr uint32_t entry_offset() const noexcept { return lane_b_; }
-    constexpr uint32_t record_size() const noexcept { return lane_b_; }
-    constexpr uint64_t block_offset() const noexcept { return lane_c_; }
-    constexpr uint64_t record_offset() const noexcept { return lane_c_; }
-
-  private:
-    constexpr IndexValueHandle(EntryType type, uint32_t lane_a, uint32_t lane_b, uint64_t lane_c) noexcept
-        : type_(type), lane_a_(lane_a), lane_b_(lane_b), lane_c_(lane_c) {}
-
-    EntryType type_ = EntryType::Inline;
-    uint32_t lane_a_ = 0;
-    uint32_t lane_b_ = 0;
-    uint64_t lane_c_ = 0;
+    bool is_tombstone() const noexcept { return type == EntryType::Tombstone; }
 };
 
 class IndexBlockBuilder {
   public:
     explicit IndexBlockBuilder(size_t block_size = kDefaultIndexBlockSize, size_t max_key_size = kKeyMaxSize)
-        : block_size_(round_index_block_size(block_size)), requested_max_key_size_(max_key_size),
-          buffer_(new char[block_size_]), free_space_boundary_(block_size_) {}
-
-    ~IndexBlockBuilder() { delete[] buffer_; }
+        : block_size_(block_size), max_key_size_(max_key_size) {}
 
     IndexBlockBuilder(const IndexBlockBuilder &) = delete;
     IndexBlockBuilder &operator=(const IndexBlockBuilder &) = delete;
 
-    bool add(std::string_view key, IndexValueHandle handle, uint64_t timestamp);
+    bool add(std::string_view key, EntryType type, uint64_t timestamp, uint64_t data_block_offset,
+             uint64_t data_block_size, uint32_t data_slot_index);
+    bool add(const IndexBlockEntry &entry) {
+        return add(entry.key, entry.type, entry.timestamp, entry.data_block_offset, entry.data_block_size,
+                   entry.data_slot_index);
+    }
+
     bool sealed() const noexcept { return sealed_; }
     bool finished() const noexcept { return finished_; }
-    bool empty() const noexcept { return slot_count_ == 0; }
+    bool empty() const noexcept { return offsets_.empty(); }
+    size_t size() const noexcept { return offsets_.size(); }
     size_t block_size() const noexcept { return block_size_; }
-    uint32_t last_entry_offset() const noexcept { return last_entry_offset_; }
+    size_t max_key_size() const noexcept { return max_key_size_; }
+    std::string_view last_key() const noexcept;
 
-    size_t max_key_size() const noexcept {
-        const size_t cap = block_size_ / 4;
-        return requested_max_key_size_ < cap ? requested_max_key_size_ : cap;
-    }
-
-    std::string_view last_key() const noexcept {
-        if (last_entry_offset_ < 0) { return std::string_view(); }
-        const char *entry = buffer_ + last_entry_offset_;
-        const uint16_t key_len = decode_fixed_16(entry);
-        return std::string_view(entry, key_len);
-    }
-
-    std::string_view finish() noexcept {
-        write_header();
-        sealed_ = true;
-        finished_ = true;
-        return std::string_view(buffer_, block_size_);
-    }
-
-    void reset() noexcept {
-        slot_count_ = 0;
-        free_space_boundary_ = block_size_;
-        last_entry_offset_ = -1;
-        sealed_ = false;
-        finished_ = false;
-    }
+    std::string_view finish();
+    void reset() noexcept;
 
   private:
-    void write_header() noexcept {
-        encode_fixed_32(buffer_ + sizeof(uint32_t), slot_count_);
-        encode_fixed_32(buffer_ + 2 * sizeof(uint32_t), static_cast<uint32_t>(free_space_boundary_));
-        uint32_t crc = mask(value(buffer_ + sizeof(uint32_t), block_size_ - sizeof(uint32_t)));
-        encode_fixed_32(buffer_, crc);
-    }
-
     size_t block_size_;
-    size_t requested_max_key_size_;
-    char *buffer_;
-    uint32_t slot_count_{0};
-    size_t free_space_boundary_;
-    int last_entry_offset_{-1};
-    bool sealed_{false};
-    bool finished_{false};
-};
-
-// Size of the iterator value() record (see SSTABLE_FORMAT.md)
-inline constexpr size_t kIndexValueSize =
-    sizeof(uint8_t) + sizeof(uint32_t) + sizeof(uint32_t) + sizeof(uint64_t) + sizeof(uint64_t);
-
-struct IndexBlockEntry {
-    std::string_view key;
-    IndexValueHandle handle;
-    uint64_t timestamp;
+    size_t max_key_size_;
+    std::string entries_;
+    std::string block_;
+    std::vector<uint32_t> offsets_;
+    bool sealed_ = false;
+    bool finished_ = false;
 };
 
 class IndexBlockReader {
   public:
-    explicit IndexBlockReader(std::string_view block, size_t block_size = kDefaultIndexBlockSize);
+    explicit IndexBlockReader(std::string_view block);
 
     IndexBlockReader(const IndexBlockReader &) = delete;
     IndexBlockReader &operator=(const IndexBlockReader &) = delete;
 
-    bool valid() const { return valid_; }
-    size_t block_size() const { return block_size_; }
-    size_t size() const { return slot_count_; }
-    bool empty() const { return slot_count_ == 0; }
+    bool valid() const noexcept { return valid_; }
+    bool empty() const noexcept { return slot_count_ == 0; }
+    size_t size() const noexcept { return slot_count_; }
 
-    // Index of the first entry whose key is >= `target` under `cmp`, or size() when every key is smaller.
     size_t lower_bound(std::string_view target, const Comparator &cmp) const;
-
     IndexBlockEntry entry(size_t index) const;
-    std::string_view key(size_t index) const { return entry(index).key; }
-    IndexValueHandle handle(size_t index) const { return entry(index).handle; }
-    uint64_t timestamp(size_t index) const { return entry(index).timestamp; }
-
+    std::string_view key(size_t index) const;
     Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
-    // Decodes an iterator value() view.  Returns false unless it is exactly kIndexValueSize bytes.
-    static bool decode_value(std::string_view value, IndexValueHandle *handle, uint64_t *timestamp);
-
   private:
-    const char *data_;
-    size_t size_;
-    size_t block_size_;
-    uint32_t slot_count_;
-    bool valid_;
+    uint32_t offset_at(size_t index) const noexcept;
+
+    std::string_view block_;
+    size_t offsets_offset_ = 0;
+    size_t entries_size_ = 0;
+    uint32_t slot_count_ = 0;
+    bool valid_ = false;
 };
 
 } // namespace ANCHORDB_NAMESPACE

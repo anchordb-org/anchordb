@@ -25,7 +25,7 @@ namespace ANCHORDB_NAMESPACE {
 // Identifies a compression algorithm.  The codec must be available at build
 // time; if the corresponding library was not found, new_compressor() returns a
 // disabled (pass-through) Compressor for it.
-enum class ANCHORDB_EXPORT CompressionType {
+enum class ANCHORDB_EXPORT CompressorType : uint8_t {
     None = 0x0,
     Snappy = 0x1,
     Zstd = 0x2,
@@ -38,7 +38,7 @@ enum class ANCHORDB_EXPORT CompressionType {
 // blocks are stored uncompressed.
 struct ANCHORDB_EXPORT Compressor {
     // Unique codec identity / version tag for on-disk validation
-    uint32_t id = 0;
+    uint8_t id = 0;
 
     // Compresses `length` bytes at `input` into an existing `*output` string,
     // using `level` as the codec-specific compression level.  Returns false on
@@ -71,13 +71,13 @@ Compressor ANCHORDB_EXPORT new_zlib_compressor();
 
 // Returns the built-in compressor for `type`, or a disabled Compressor (null
 // function pointers) when `type` has no implementation (e.g.
-// CompressionType::None or a codec that was not built).
-Compressor ANCHORDB_EXPORT new_compressor(CompressionType type);
+// CompressorType::None or a codec that was not built).
+Compressor ANCHORDB_EXPORT new_compressor(CompressorType type);
 
 // Returns the built-in compressor whose Compressor::id equals `id`, or a
 // disabled Compressor when the id is 0 or unknown (including a codec compiled
 // out of this build).  Readers use this to select the codec recorded in an
 // on-disk header instead of trusting the current Options.
-Compressor ANCHORDB_EXPORT new_compressor_by_id(uint32_t id);
+Compressor ANCHORDB_EXPORT new_compressor_by_id(uint8_t id);
 
 } // namespace ANCHORDB_NAMESPACE

@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "anchordb/anchordb_namespace.h"
 #include "anchordb/compressor.h"
-#include "compressor_ids.h"
+#include "anchordb/anchordb_namespace.h"
 #include "port/port.h" // IWYU pragma: keep
+#include "util/coding.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -257,7 +257,7 @@ bool zlib_uncompress(const char *input, size_t length, char *output) {
 // zero id, so a table written by it records "uncompressed" and stays readable.
 Compressor new_snappy_compressor() {
 #if HAS_SNAPPY
-    return Compressor{.id = kSnappyCompressorID,
+    return Compressor{.id = static_cast<uint8_t>(CompressorType::Snappy),
                       .compress = &snappy_compress,
                       .uncompress = &snappy_uncompress,
                       .get_uncompressed_length = &get_snappy_uncompressed_length};
@@ -268,7 +268,7 @@ Compressor new_snappy_compressor() {
 
 Compressor new_zstd_compressor() {
 #if HAS_ZSTD
-    return Compressor{.id = kZstdCompressorID,
+    return Compressor{.id = static_cast<uint8_t>(CompressorType::Zstd),
                       .compress = &zstd_compress,
                       .uncompress = &zstd_uncompress,
                       .get_uncompressed_length = &get_zstd_uncompressed_length};
@@ -279,7 +279,7 @@ Compressor new_zstd_compressor() {
 
 Compressor new_lz4_compressor() {
 #if HAS_LZ4
-    return Compressor{.id = kLz4CompressorID,
+    return Compressor{.id = static_cast<uint8_t>(CompressorType::Lz4),
                       .compress = &lz4_compress,
                       .uncompress = &lz4_uncompress,
                       .get_uncompressed_length = &lz4_get_uncompressed_length};
@@ -290,7 +290,7 @@ Compressor new_lz4_compressor() {
 
 Compressor new_zlib_compressor() {
 #if HAS_ZLIB
-    return Compressor{.id = kZlibCompressorID,
+    return Compressor{.id = static_cast<uint8_t>(CompressorType::Zlib),
                       .compress = &zlib_compress,
                       .uncompress = &zlib_uncompress,
                       .get_uncompressed_length = &zlib_get_uncompressed_length};
@@ -299,24 +299,24 @@ Compressor new_zlib_compressor() {
 #endif
 }
 
-Compressor new_compressor(CompressionType type) {
+Compressor new_compressor(CompressorType type) {
     switch (type) {
-    case CompressionType::Snappy: return new_snappy_compressor();
-    case CompressionType::Zstd: return new_zstd_compressor();
-    case CompressionType::Lz4: return new_lz4_compressor();
-    case CompressionType::Zlib: return new_zlib_compressor();
-    case CompressionType::None:
+    case CompressorType::Snappy: return new_snappy_compressor();
+    case CompressorType::Zstd: return new_zstd_compressor();
+    case CompressorType::Lz4: return new_lz4_compressor();
+    case CompressorType::Zlib: return new_zlib_compressor();
+    case CompressorType::None:
     default:
         return Compressor{.id = 0x0, .compress = nullptr, .uncompress = nullptr, .get_uncompressed_length = nullptr};
     }
 }
 
-Compressor new_compressor_by_id(uint32_t id) {
+Compressor new_compressor_by_id(uint8_t id) {
     switch (id) {
-    case kSnappyCompressorID: return new_snappy_compressor();
-    case kZstdCompressorID: return new_zstd_compressor();
-    case kLz4CompressorID: return new_lz4_compressor();
-    case kZlibCompressorID: return new_zlib_compressor();
+    case static_cast<uint8_t>(CompressorType::Snappy): return new_snappy_compressor();
+    case static_cast<uint8_t>(CompressorType::Zstd): return new_zstd_compressor();
+    case static_cast<uint8_t>(CompressorType::Lz4): return new_lz4_compressor();
+    case static_cast<uint8_t>(CompressorType::Zlib): return new_zlib_compressor();
     default:
         return Compressor{.id = 0x0, .compress = nullptr, .uncompress = nullptr, .get_uncompressed_length = nullptr};
     }

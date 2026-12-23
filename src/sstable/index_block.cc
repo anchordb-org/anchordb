@@ -12,171 +12,234 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "sstable/index_block.h"
 #include "anchordb/anchordb_namespace.h"
-#include "anchordb/comparator.h"
 #include "db/db_format.h"
+#include "sstable/index_block.h"
 #include "util/coding.h"
 #include "util/crc32.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
+#include <string>
 #include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
 namespace {
 
-uint16_t load_fixed_16(const char *p) { return decode_fixed_16(p); }
-uint32_t load_fixed_32(const char *p) { return decode_fixed_32(p); }
-uint64_t load_fixed_64(const char *p) { return decode_fixed_64(p); }
+bool decode_entry(const char *begin, const char *end, IndexBlockEntry *entry) {
+    const char *p = begin;
+
+    uint32_t key_len = 0;
+    p = get_varint_32_ptr(p, end, &key_len);
+    if (p == nullptr || static_cast<size_t>(end - p) < static_cast<size_t>(key_len)) { return false; }
+
+    entry->key = std::string_view(p, key_len);
+    p += key_len;
+
+    if (static_cast<size_t>(end - p) < sizeof(uint8_t) + sizeof(uint64_t)) { return false; }
+
+    const auto type = static_cast<EntryType>(static_cast<uint8_t>(*p));
+    if (!is_valid_entry_type(type)) { return false; }
+    entry->type = type;
+    ++p;
+
+    entry->timestamp = decode_fixed_64(p);
+    p += sizeof(uint64_t);
+
+    p = get_varint_64_ptr(p, end, &entry->data_block_offset);
+    if (p == nullptr) { return false; }
+
+    p = get_varint_64_ptr(p, end, &entry->data_block_size);
+    if (p == nullptr) { return false; }
+
+    p = get_varint_32_ptr(p, end, &entry->data_slot_index);
+    if (p == nullptr) { return false; }
+
+    return p == end;
+}
+
+size_t encoded_entry_size(std::string_view key, uint64_t data_block_offset, uint64_t data_block_size,
+                          uint32_t data_slot_index) {
+    return static_cast<size_t>(varint_len(key.size())) + key.size() + sizeof(uint8_t) + sizeof(uint64_t) +
+           static_cast<size_t>(varint_len(data_block_offset)) + static_cast<size_t>(varint_len(data_block_size)) +
+           static_cast<size_t>(varint_len(data_slot_index));
+}
 
 } // namespace
 
-bool IndexBlockBuilder::add(std::string_view key, IndexValueHandle handle, uint64_t timestamp) {
-    assert(!finished_);
+bool IndexBlockBuilder::add(std::string_view key, EntryType type, uint64_t timestamp, uint64_t data_block_offset,
+                            uint64_t data_block_size, uint32_t data_slot_index) {
+    if (finished_ || sealed_) { return false; }
+    if (!is_valid_entry_type(type)) { return false; }
+    if (key.size() > max_key_size_ || key.size() > std::numeric_limits<uint32_t>::max()) { return false; }
+    if (offsets_.size() >= std::numeric_limits<uint32_t>::max()) { return false; }
 
-    if (handle.type() != EntryType::Inline && handle.type() != EntryType::Tombstone &&
-        handle.type() != EntryType::Blob) {
+    const size_t entry_size = encoded_entry_size(key, data_block_offset, data_block_size, data_slot_index);
+    const size_t new_count = offsets_.size() + 1;
+    const size_t new_entries_size = entries_.size() + entry_size;
+    const size_t new_total_size = new_entries_size + (new_count * sizeof(uint32_t)) + kIndexBlockFooterSize;
+
+    if (new_total_size > block_size_) {
+        if (!offsets_.empty()) { sealed_ = true; }
         return false;
     }
 
-    const size_t payload_size = sizeof(uint16_t) + key.size() + sizeof(uint64_t);
-    if (finished_ || sealed_ || key.size() > max_key_size() || payload_size > block_size_) { return false; }
+    const auto entry_offset = static_cast<uint32_t>(entries_.size());
+    char prefix[10];
+    char *p = encode_varint_32(prefix, static_cast<uint32_t>(key.size()));
+    entries_.append(prefix, static_cast<size_t>(p - prefix));
+    entries_.append(key.data(), key.size());
 
-    const size_t forward_end = kIndexBlockHeaderSize + static_cast<size_t>(slot_count_) * kIndexSlotSize;
-    const size_t required = kIndexSlotSize + payload_size;
-    const size_t available = free_space_boundary_ - forward_end;
+    entries_.push_back(static_cast<char>(static_cast<uint8_t>(type)));
+    char fixed[sizeof(uint64_t)];
+    encode_fixed_64(fixed, timestamp);
+    entries_.append(fixed, sizeof(fixed));
 
-    if (required > available) {
-        write_header();
-        sealed_ = true;
-        return false;
-    }
+    char varint[10];
+    p = encode_varint_64(varint, data_block_offset);
+    entries_.append(varint, static_cast<size_t>(p - varint));
+    p = encode_varint_64(varint, data_block_size);
+    entries_.append(varint, static_cast<size_t>(p - varint));
+    p = encode_varint_32(varint, data_slot_index);
+    entries_.append(varint, static_cast<size_t>(p - varint));
 
-    const size_t new_boundary = free_space_boundary_ - payload_size;
-    if (new_boundary > UINT16_MAX) {
-        write_header();
-        sealed_ = true;
-        return false;
-    }
-
-    char *payload = buffer_ + new_boundary;
-    encode_fixed_16(payload, static_cast<uint16_t>(key.size()));
-    payload += sizeof(uint16_t);
-    std::memcpy(payload, key.data(), key.size());
-    payload += key.size();
-    encode_fixed_64(payload, timestamp);
-    free_space_boundary_ = new_boundary;
-    last_entry_offset_ = static_cast<int>(new_boundary);
-
-    char *slot = buffer_ + forward_end;
-    encode_fixed_16(slot, static_cast<uint16_t>(new_boundary)); // key_local_offset
-    slot[2] = static_cast<char>(static_cast<uint8_t>(handle.type()));
-    if (handle.type() == EntryType::Inline || handle.type() == EntryType::Tombstone) {
-        encode_fixed_32(slot + 3, handle.block_size());
-        encode_fixed_32(slot + 7, handle.entry_offset());
-        encode_fixed_64(slot + 11, handle.block_offset());
-    } else if (handle.type() == EntryType::Blob) {
-        encode_fixed_32(slot + 3, handle.file_id());
-        encode_fixed_32(slot + 7, handle.record_size());
-        encode_fixed_64(slot + 11, handle.record_offset());
-    } else {
-        encode_fixed_64(slot + 11, handle.block_offset());
-    }
-
-    ++slot_count_;
+    offsets_.push_back(entry_offset);
     return true;
 }
 
-IndexBlockReader::IndexBlockReader(std::string_view block, size_t block_size)
-    : data_(block.data()), size_(block.size()), block_size_(round_index_block_size(block_size)), slot_count_(0),
-      valid_(false) {
-    if (size_ < kIndexBlockHeaderSize || size_ != block_size_) { return; }
+std::string_view IndexBlockBuilder::last_key() const noexcept {
+    if (offsets_.empty()) { return std::string_view(); }
 
-    uint32_t stored_crc = load_fixed_32(data_);
-    if (mask(value(data_ + sizeof(uint32_t), block_size_ - sizeof(uint32_t))) != stored_crc) { return; }
+    const char *begin = entries_.data() + offsets_.back();
+    const char *end = entries_.data() + entries_.size();
+    uint32_t key_len = 0;
+    const char *key = get_varint_32_ptr(begin, end, &key_len);
+    if (key == nullptr) { return std::string_view(); }
+    return std::string_view(key, key_len);
+}
 
-    slot_count_ = load_fixed_32(data_ + sizeof(uint32_t));
-    const uint32_t free_space_boundary = load_fixed_32(data_ + 2 * sizeof(uint32_t));
+std::string_view IndexBlockBuilder::finish() {
+    if (finished_) { return block_; }
 
-    const size_t slots_end = kIndexBlockHeaderSize + static_cast<size_t>(slot_count_) * kIndexSlotSize;
-    if (slots_end > block_size_ || free_space_boundary > block_size_) { return; }
+    block_.clear();
+    block_.reserve(entries_.size() + offsets_.size() * sizeof(uint32_t) + kIndexBlockFooterSize);
+    block_.append(entries_);
+    for (uint32_t offset : offsets_) { put_fixed_32(&block_, offset); }
+    put_fixed_32(&block_, static_cast<uint32_t>(offsets_.size()));
+    const uint32_t crc = mask(value(block_.data(), block_.size()));
+    put_fixed_32(&block_, crc);
 
-    if (free_space_boundary < slots_end) { return; }
+    finished_ = true;
+    sealed_ = true;
+    return block_;
+}
 
-    // Validate every entry so callers can decode without bounds checks.
-    for (size_t i = 0; i < slot_count_; ++i) {
-        const char *slot = data_ + kIndexBlockHeaderSize + i * kIndexSlotSize;
-        const uint16_t key_off = load_fixed_16(slot);
+void IndexBlockBuilder::reset() noexcept {
+    entries_.clear();
+    block_.clear();
+    offsets_.clear();
+    sealed_ = false;
+    finished_ = false;
+}
 
-        if (key_off < free_space_boundary || static_cast<size_t>(key_off) + sizeof(uint16_t) > block_size_) { return; }
+IndexBlockReader::IndexBlockReader(std::string_view block) : block_(block) {
+    if (block_.size() < kIndexBlockFooterSize) { return; }
 
-        const uint8_t type = static_cast<uint8_t>(slot[2]);
-        if (type > static_cast<uint8_t>(EntryType::Blob)) { return; }
+    const char *data = block_.data();
+    const char *crc_pos = data + block_.size() - sizeof(uint32_t);
+    const uint32_t stored_crc = decode_fixed_32(crc_pos);
+    if (mask(value(data, block_.size() - sizeof(uint32_t))) != stored_crc) { return; }
 
-        const uint16_t key_len = load_fixed_16(data_ + key_off);
-        const size_t key_start = static_cast<size_t>(key_off) + sizeof(uint16_t);
-        if (key_start + key_len + sizeof(uint64_t) > block_size_) { return; }
+    slot_count_ = decode_fixed_32(data + block_.size() - kIndexBlockFooterSize);
+    const size_t offsets_size = static_cast<size_t>(slot_count_) * sizeof(uint32_t);
+    if (offsets_size > block_.size() - kIndexBlockFooterSize) { return; }
+
+    offsets_offset_ = block_.size() - kIndexBlockFooterSize - offsets_size;
+    entries_size_ = offsets_offset_;
+
+    if (slot_count_ == 0) {
+        if (entries_size_ != 0) { return; }
+        valid_ = true;
+        return;
     }
+
+    uint32_t previous_offset = 0;
+    for (size_t i = 0; i < slot_count_; ++i) {
+        const uint32_t offset = offset_at(i);
+        if (offset >= entries_size_) { return; }
+        if (i == 0) {
+            if (offset != 0) { return; }
+        } else if (offset <= previous_offset) {
+            return;
+        }
+        previous_offset = offset;
+    }
+
+    const char *entries_end = data + entries_size_;
+    for (size_t i = 0; i < slot_count_; ++i) {
+        const char *begin = data + offset_at(i);
+        const char *end = i + 1 < slot_count_ ? data + offset_at(i + 1) : entries_end;
+        IndexBlockEntry entry;
+        if (!decode_entry(begin, end, &entry)) { return; }
+    }
+
     valid_ = true;
 }
 
+uint32_t IndexBlockReader::offset_at(size_t index) const noexcept {
+    return decode_fixed_32(block_.data() + offsets_offset_ + (index * sizeof(uint32_t)));
+}
+
 size_t IndexBlockReader::lower_bound(std::string_view target, const Comparator &cmp) const {
-    size_t lo = 0;
-    size_t hi = slot_count_;
-    while (lo < hi) {
-        const size_t mid = lo + (hi - lo) / 2;
+    if (!valid_) { return 0; }
+
+    size_t low = 0;
+    size_t high = slot_count_;
+    while (low < high) {
+        const size_t mid = low + (high - low) / 2;
         if (cmp.compare(key(mid), target) < 0) {
-            lo = mid + 1;
+            low = mid + 1;
         } else {
-            hi = mid;
+            high = mid;
         }
     }
-    return lo;
+    return low;
 }
 
 IndexBlockEntry IndexBlockReader::entry(size_t index) const {
     assert(valid_);
     assert(index < slot_count_);
 
-    const char *slot = data_ + kIndexBlockHeaderSize + index * kIndexSlotSize;
-    const uint16_t key_off = load_fixed_16(slot);
-    const char *payload = data_ + key_off;
-    const uint16_t key_len = load_fixed_16(payload);
-
+    const char *begin = block_.data() + offset_at(index);
+    const char *end = index + 1 < slot_count_ ? block_.data() + offset_at(index + 1) : block_.data() + entries_size_;
     IndexBlockEntry result;
-    result.key = std::string_view(payload + sizeof(uint16_t), key_len);
-    result.handle = IndexValueHandle::make(static_cast<EntryType>(static_cast<uint8_t>(slot[2])),
-                                           load_fixed_32(slot + 3), load_fixed_32(slot + 7), load_fixed_64(slot + 11));
-    result.timestamp = load_fixed_64(payload + sizeof(uint16_t) + key_len);
+    const bool decoded = decode_entry(begin, end, &result);
+    assert(decoded);
+    (void)decoded;
     return result;
 }
 
-bool IndexBlockReader::decode_value(std::string_view value, IndexValueHandle *handle, uint64_t *timestamp) {
-    if (value.size() != kIndexValueSize) { return false; }
+std::string_view IndexBlockReader::key(size_t index) const {
+    assert(valid_);
+    assert(index < slot_count_);
 
-    const char *p = value.data();
-    const uint8_t type = static_cast<uint8_t>(p[0]);
-    if (type > static_cast<uint8_t>(EntryType::Blob)) { return false; }
-    if (handle != nullptr) {
-        *handle = IndexValueHandle::make(static_cast<EntryType>(static_cast<uint8_t>(p[0])), load_fixed_32(p + 1),
-                                         load_fixed_32(p + 1 + sizeof(uint32_t)),
-                                         load_fixed_64(p + 1 + 2 * sizeof(uint32_t)));
-    }
-    if (timestamp != nullptr) { *timestamp = load_fixed_64(p + 1 + 2 * sizeof(uint32_t) + sizeof(uint64_t)); }
-    return true;
+    const char *begin = block_.data() + offset_at(index);
+    const char *end = block_.data() + entries_size_;
+    uint32_t key_len = 0;
+    const char *key_data = get_varint_32_ptr(begin, end, &key_len);
+    if (key_data == nullptr) { return std::string_view(); }
+    return std::string_view(key_data, key_len);
 }
 
 namespace {
 
-class IndexBlockIter : public Iterator {
+class IndexBlockIter final : public Iterator {
   public:
     IndexBlockIter(const IndexBlockReader &reader, Comparator comparator)
-        : reader_(reader), comparator_(comparator), index_(reader.size()) {
-        set_current();
-    }
+        : reader_(reader), comparator_(comparator), index_(reader.size()) {}
 
     bool valid() const override { return index_ < reader_.size(); }
 
@@ -203,7 +266,7 @@ class IndexBlockIter : public Iterator {
 
     void prev() override {
         assert(valid());
-        index_ = (index_ == 0) ? reader_.size() : index_ - 1;
+        index_ = index_ == 0 ? reader_.size() : index_ - 1;
         set_current();
     }
 
@@ -220,34 +283,33 @@ class IndexBlockIter : public Iterator {
     Status status() const override { return Status::ok(); }
 
   private:
+    static constexpr size_t kMaxValueSize = sizeof(uint8_t) + sizeof(uint64_t) + 10 + 10 + 5;
+
     void set_current() {
-        if (index_ < reader_.size()) {
-            const IndexBlockEntry current = reader_.entry(index_);
-            key_ = current.key;
-            value_buff_[0] = static_cast<char>(static_cast<uint8_t>(current.handle.type()));
-            if (current.handle.type() == EntryType::Inline || current.handle.type() == EntryType::Tombstone) {
-                encode_fixed_32(value_buff_ + 1, current.handle.block_size());
-                encode_fixed_32(value_buff_ + 1 + sizeof(uint32_t), current.handle.entry_offset());
-                encode_fixed_64(value_buff_ + 1 + 2 * sizeof(uint32_t), current.handle.block_offset());
-            } else if (current.handle.type() == EntryType::Blob) {
-                encode_fixed_32(value_buff_ + 1, current.handle.file_id());
-                encode_fixed_32(value_buff_ + 1 + sizeof(uint32_t), current.handle.record_size());
-                encode_fixed_64(value_buff_ + 1 + 2 * sizeof(uint32_t), current.handle.record_offset());
-            }
-            encode_fixed_64(value_buff_ + 1 + 2 * sizeof(uint32_t) + sizeof(uint64_t), current.timestamp);
-            value_ = std::string_view(value_buff_, kIndexValueSize);
-        } else {
+        if (!valid()) {
             key_ = std::string_view();
             value_ = std::string_view();
+            return;
         }
+
+        const IndexBlockEntry entry = reader_.entry(index_);
+        key_ = entry.key;
+
+        char *p = value_buf_;
+        *p++ = static_cast<char>(static_cast<uint8_t>(entry.type));
+        p = write_fixed_64(p, entry.timestamp);
+        p = encode_varint_64(p, entry.data_block_offset);
+        p = encode_varint_64(p, entry.data_block_size);
+        p = encode_varint_32(p, entry.data_slot_index);
+        value_ = std::string_view(value_buf_, static_cast<size_t>(p - value_buf_));
     }
 
     const IndexBlockReader &reader_;
-    const Comparator comparator_;
+    Comparator comparator_;
     size_t index_;
     std::string_view key_;
     std::string_view value_;
-    char value_buff_[kIndexValueSize]{};
+    char value_buf_[kMaxValueSize]{};
 };
 
 } // namespace

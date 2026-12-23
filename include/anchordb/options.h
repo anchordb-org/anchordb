@@ -79,7 +79,7 @@ struct ANCHORDB_EXPORT Options {
     // Block compression.  `active_compression_type` selects the codec and
     // `compressor` holds the resolved implementation (a null compressor stores
     // blocks verbatim); `compression_level` is passed through to the codec.
-    CompressionType active_compression_type = CompressionType::None;
+    CompressorType active_compression_type = CompressorType::None;
     Compressor compressor = Compressor{};
     int compression_level = 1;
 
@@ -89,7 +89,7 @@ struct ANCHORDB_EXPORT Options {
     // `data_compressor` holds the resolved implementation (assign
     // new_compressor(data_compression_type)).  A null compressor stores blocks
     // framed but uncompressed.
-    CompressionType data_compression_type = CompressionType::None;
+    CompressorType data_compression_type = CompressorType::None;
     Compressor data_compressor = Compressor{};
     int data_compression_level = 1;
     size_t data_block_size = 32 * 1024;
@@ -99,11 +99,11 @@ struct ANCHORDB_EXPORT Options {
     // individually, because a vLog record is already large enough for a codec
     // to work well.  `vlog_compressor` holds the resolved implementation
     // (assign new_compressor(vlog_compression_type)); a null compressor or
-    // CompressionType::None writes blob values verbatim as EntryType::Blob.
+    // CompressorType::None writes blob values verbatim as EntryType::Blob.
     // The writer emits EntryType::Compressed only when compression shrinks the
     // value, and records the codec id in every vLog file header so files stay
     // readable after this option changes.
-    CompressionType vlog_compression_type = CompressionType::None;
+    CompressorType vlog_compression_type = CompressorType::None;
     Compressor vlog_compressor = Compressor{};
     int vlog_compression_level = 1;
     // Values smaller than this are stored as uncompressed Blob records even

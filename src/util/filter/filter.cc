@@ -37,8 +37,9 @@ Filter new_filter(FilterType type) {
     switch (type) {
     case FilterType::Cuckoo: return new_cuckoo_filter();
     case FilterType::Ribbon: return new_ribbon_filter(kDefaultBitsPerKey);
-    case FilterType::Bloom:
-    default: return Filter{0x0, nullptr, nullptr, nullptr};
+    case FilterType::Bloom: return new_bloom_filter(kDefaultBitsPerKey);
+    case FilterType::None:
+    default: return Filter{0, nullptr, nullptr, nullptr};
     }
 }
 

@@ -19,19 +19,19 @@
 #include "anchordb/env.h"
 #include "anchordb/status.h"
 #include "sstable/data_block.h"
-#include "sstable/data_summary.h"
 #include "sstable/sstable_common.h"
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
 
 inline constexpr char kDataMagic[4] = {'A', 'N', 'D', 'D'};
-inline constexpr uint32_t kDataFormatVersion = 2;
-// `magic` + `version` (4B each) + `summary_offset` (8B) + `summary_size` (4B) +
-// `compressor_id` (4B) + `block_count` (4B)
-inline constexpr size_t kDataFooterSize = 2 * sizeof(uint32_t) + sizeof(uint64_t) + 3 * sizeof(uint32_t); // 28B
+inline constexpr uint8_t kDataFormatVersion = 1;
+inline constexpr size_t kDataFileHeaderSize = sizeof(kDataMagic) + 4 * sizeof(uint8_t);
+
+Status validate_data_file_header(std::string_view header);
 
 class DataWriter {
   public:
@@ -45,10 +45,12 @@ class DataWriter {
     DataWriter &operator=(const DataWriter &) = delete;
 
     void add(std::string_view key, std::string_view value);
+    void add_blob(std::string_view key, const BlobHandle &handle);
     void finish();
 
     const Status &status() const { return status_; }
     bool finished() const { return finished_; }
+    size_t block_count() const { return block_count_; }
 
   private:
     void flush_block_();
@@ -58,17 +60,18 @@ class DataWriter {
         delete data_file_;
         data_file_ = nullptr;
     }
+
     WritableFile *data_file_ = nullptr;
-    size_t target_block_size_;
+    CompressorType compressor_id_ = CompressorType::None;
     Compressor compressor_;
     int default_compression_level_ = 1;
     int *compression_level_ = nullptr;
     DataBlockBuilder data_block_builder_;
-    DataSummaryBuilder summary_builder_;
-    uint64_t offset_{0};
-    size_t block_count_{0};
+    std::string compressed_block_;
+    uint64_t offset_ = 0;
+    size_t block_count_ = 0;
     Status status_;
-    bool finished_{false};
+    bool finished_ = false;
 };
 
 } // namespace ANCHORDB_NAMESPACE

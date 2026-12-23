@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "anchordb/anchordb_namespace.h"
 #include "sstable/filter.h"
+#include "anchordb/anchordb_namespace.h"
 #include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
@@ -42,7 +42,7 @@ std::string_view FilterBuilder::finish() {
     return buffer_;
 }
 
-FilterReader::FilterReader(const Filter &filter, std::string_view filter_data, uint32_t filter_id, uint32_t key_count)
+FilterReader::FilterReader(const Filter &filter, std::string_view filter_data, uint8_t filter_id, uint32_t key_count)
     : filter_(filter), filter_data_(filter_data), key_count_(key_count), valid_(false) {
     if (filter_.id == 0x0 || filter_.key_may_match == nullptr) { return; }
     if (filter_.id != filter_id) { return; }

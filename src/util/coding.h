@@ -21,25 +21,23 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Fixed-width little-endian encoders.
+// Fixed-width little-endian encoders/decoders. They do not move the pointer.
 void encode_fixed_16(char *dst, uint16_t value);
 void encode_fixed_32(char *dst, uint32_t value);
 void encode_fixed_64(char *dst, uint64_t value);
 
-// Write and advance.
+uint16_t decode_fixed_16(const char *p);
+uint32_t decode_fixed_32(const char *p);
+uint64_t decode_fixed_64(const char *p);
+
+// Write/read and advance.
 char *write_fixed_16(char *dst, uint16_t value);
 char *write_fixed_32(char *dst, uint32_t value);
 char *write_fixed_64(char *dst, uint64_t value);
 
-// Decode from ptr and advance.
-uint16_t decode_fixed_16(const char *&ptr);
-uint32_t decode_fixed_32(const char *&ptr);
-uint64_t decode_fixed_64(const char *&ptr);
-
-// Read and advance.
-char *read_fixed_16(char *src, uint16_t *value);
-char *read_fixed_32(char *src, uint32_t *value);
-char *read_fixed_64(char *src, uint64_t *value);
+uint16_t read_fixed_16(const char *&ptr);
+uint32_t read_fixed_32(const char *&ptr);
+uint64_t read_fixed_64(const char *&ptr);
 
 // Varint encoders/decoders.
 char *encode_varint_32(char *dst, uint32_t v);

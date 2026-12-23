@@ -21,7 +21,7 @@
 #include "anchordb/status.h"
 #include "sstable/filter.h"
 #include "sstable/index_block.h"
-#include "sstable/index_summary.h"
+#include "sstable/summary.h"
 #include "sstable/sstable_common.h"
 #include <cstddef>
 #include <cstdint>
@@ -30,14 +30,10 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-// Index format; see SSTABLE_FORMAT.md.
 inline constexpr char kIndexMagic[4] = {'A', 'N', 'D', 'I'};
-inline constexpr uint32_t kIndexFormatVersion = 1;
-// `magic` + `version` (4B each) + `summary_offset` (8B) + `summary_size` (4B) +
-// `filter_offset` (8B) + `filter_size` + `compressor_id` + `block_size` + `block_count` +
-// `filter_id` + `key_count` (4B each)
+inline constexpr uint8_t kIndexFormatVersion = 1;
 inline constexpr size_t kIndexFooterSize =
-    2 * sizeof(uint32_t) + sizeof(uint64_t) + sizeof(uint32_t) + sizeof(uint64_t) + 6 * sizeof(uint32_t); // 52B
+    sizeof(kIndexMagic) + 4 * sizeof(uint8_t) + 4 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
 
 class IndexWriter {
   public:
@@ -50,7 +46,12 @@ class IndexWriter {
     IndexWriter(const IndexWriter &) = delete;
     IndexWriter &operator=(const IndexWriter &) = delete;
 
-    void add(std::string_view key, IndexValueHandle handle, uint64_t timestamp);
+    void add(std::string_view key, EntryType type, uint64_t timestamp, uint64_t data_block_offset,
+             uint64_t data_block_size, uint32_t data_slot_index);
+    void add(const IndexBlockEntry &entry) {
+        add(entry.key, entry.type, entry.timestamp, entry.data_block_offset, entry.data_block_size,
+            entry.data_slot_index);
+    }
     void finish();
 
     const Status &status() const { return status_; }
@@ -66,19 +67,19 @@ class IndexWriter {
     }
 
     WritableFile *index_file_ = nullptr;
-    uint32_t block_size_;
-    uint32_t filter_id_;
+    CompressorType compressor_id_ = CompressorType::None;
+    FilterType filter_id_ = FilterType::None;
     Compressor compressor_;
     int default_compression_level_ = 1;
     int *compression_level_ = nullptr;
     IndexBlockBuilder index_block_builder_;
-    IndexSummaryBuilder summary_builder_;
+    SummaryBuilder summary_builder_;
     FilterBuilder filter_builder_;
     std::string compressed_block_;
-    uint64_t offset_{0};
-    size_t block_count_{0};
+    uint64_t offset_ = 0;
+    size_t block_count_ = 0;
     Status status_;
-    bool finished_{false};
+    bool finished_ = false;
 };
 
 } // namespace ANCHORDB_NAMESPACE

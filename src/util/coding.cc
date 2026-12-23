@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "anchordb/anchordb_namespace.h"
 #include "coding.h"
+#include "anchordb/anchordb_namespace.h"
 #include <cstdint>
 #include <cstring>
 
@@ -111,21 +111,25 @@ char *write_fixed_64(char *dst, uint64_t value) {
     return dst + sizeof(value);
 }
 
-uint16_t decode_fixed_16(const char *&src) {
-    uint16_t result = unaligned_load_16(src);
-    src += sizeof(result);
+uint16_t decode_fixed_16(const char *p) { return unaligned_load_16(p); }
+uint32_t decode_fixed_32(const char *p) { return unaligned_load_32(p); }
+uint64_t decode_fixed_64(const char *p) { return unaligned_load_64(p); }
+
+uint16_t read_fixed_16(const char *&ptr) {
+    uint16_t result = decode_fixed_16(ptr);
+    ptr += sizeof(result);
     return result;
 }
 
-uint32_t decode_fixed_32(const char *&src) {
-    uint32_t result = unaligned_load_32(src);
-    src += sizeof(result);
+uint32_t read_fixed_32(const char *&ptr) {
+    uint32_t result = decode_fixed_32(ptr);
+    ptr += sizeof(result);
     return result;
 }
 
-uint64_t decode_fixed_64(const char *&src) {
-    uint64_t result = unaligned_load_64(src);
-    src += sizeof(result);
+uint64_t read_fixed_64(const char *&ptr) {
+    uint64_t result = decode_fixed_64(ptr);
+    ptr += sizeof(result);
     return result;
 }
 

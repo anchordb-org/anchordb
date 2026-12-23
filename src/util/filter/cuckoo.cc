@@ -13,7 +13,6 @@
 // limitations under the License.
 
 #include "cuckoo.h"
-#include "filter_ids.h"
 #include <string_view>
 
 #include "anchordb/anchordb_namespace.h"
@@ -112,6 +111,8 @@ bool cuckoo_match(const void *state_ptr, std::string_view key, std::string_view 
     return false;
 }
 
-Filter make_cuckoo_filter() { return Filter{kCuckooFilterID, nullptr, &cuckoo_create, &cuckoo_match, nullptr}; }
+Filter make_cuckoo_filter() {
+    return Filter{static_cast<uint8_t>(FilterType::Cuckoo), nullptr, &cuckoo_create, &cuckoo_match, nullptr};
+}
 
 } // namespace ANCHORDB_NAMESPACE

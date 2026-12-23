@@ -30,8 +30,6 @@ class CacheKeyNamespace {
   public:
     static constexpr size_t kPrefixSize = sizeof(uint64_t);
 
-    // `cache` may be null; a null cache yields id 0 and callers treat that as
-    // "no namespace" while caching is disabled.
     explicit CacheKeyNamespace(Cache *cache) : id_(cache != nullptr ? cache->new_id() : 0) {}
 
     uint64_t id() const { return id_; }

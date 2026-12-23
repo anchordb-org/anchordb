@@ -24,11 +24,11 @@
 namespace ANCHORDB_NAMESPACE {
 
 // Identifies the probabilistic filter algorithm used for SSTable key lookup.
-enum class FilterType { None = 0x0, Bloom = 0x1, Cuckoo = 0x2, Ribbon = 0x3 };
+enum class FilterType : uint8_t { None = 0x0, Bloom = 0x1, Cuckoo = 0x2, Ribbon = 0x3 };
 
 struct ANCHORDB_EXPORT Filter {
     // Unique codec identity / version tag for on-disk validation
-    uint32_t id = 0;
+    uint8_t id = 0;
 
     const void *state = nullptr;
 

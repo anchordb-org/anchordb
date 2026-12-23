@@ -122,10 +122,6 @@ target_sources(anchordb
         src/sstable/data_block.cc
         src/sstable/block_cache.h
         src/sstable/block_cache.cc
-        src/sstable/data_reader.h
-        src/sstable/data_reader.cc
-        src/sstable/data_summary.h
-        src/sstable/data_summary.cc
         src/sstable/data_writer.h
         src/sstable/data_writer.cc
         src/sstable/filter.h
@@ -136,8 +132,8 @@ target_sources(anchordb
         src/sstable/index_reader.cc
         src/sstable/index_writer.h
         src/sstable/index_writer.cc
-        src/sstable/index_summary.h
-        src/sstable/index_summary.cc
+        src/sstable/summary.h
+        src/sstable/summary.cc
         src/sstable/sstable_common.h
         src/sstable/table_file_set.h
         src/sstable/table_builder.h
@@ -157,7 +153,6 @@ target_sources(anchordb
         src/util/coding.cc
         src/util/comparator.cc
         src/util/compressor.cc
-        src/util/compressor_ids.h
         src/util/crc32.h
         src/util/crc32.cc
         src/util/hash.h
@@ -176,7 +171,6 @@ target_sources(anchordb
         src/util/filter/bloom.cc
         src/util/filter/cuckoo.h
         src/util/filter/cuckoo.cc
-        src/util/filter/filter_ids.h
         src/util/filter/ribbon.h
         src/util/filter/ribbon.cc
         src/util/filter/filter.cc

@@ -16,110 +16,91 @@
 
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/comparator.h"
-#include "anchordb/compressor.h"
 #include "anchordb/iterator.h"
 #include "sstable/sstable_common.h"
-#include <algorithm>
-#include <cassert>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace ANCHORDB_NAMESPACE {
 
-inline constexpr size_t kDefaultDataBlockSize = 16 * 1024;   // 16KB
-inline constexpr size_t kMaxDataBlockSize = 4 * 1024 * 1024; // 4MB
-// `crc32`, `compressor_id`, `uncompressed_size`, `entry_count`
-inline constexpr size_t kDataBlockHeaderSize = 4 * sizeof(uint32_t); // 16B
+inline constexpr size_t kDefaultDataBlockSize = 16 * 1024;
+inline constexpr size_t kMaxDataBlockSize = 4 * 1024 * 1024;
+inline constexpr size_t kDataBlockInnerTrailerSize = sizeof(uint32_t);
+inline constexpr size_t kDataBlockHeaderSize = sizeof(uint8_t) + 3 * sizeof(uint8_t) + 2 * sizeof(uint64_t);
 
-class DataBlockBuilder {
-  public:
-    explicit DataBlockBuilder(const Compressor &compressor, size_t target_size, int *compression_level = nullptr,
-                              size_t max_key_size = kKeyMaxSize)
-        : compressor_(compressor), compression_level_(compression_level),
-          target_size_(target_size == 0 ? kDefaultDataBlockSize : std::min(target_size, kMaxDataBlockSize)),
-          payload_capacity_(target_size_ > kDataBlockHeaderSize ? target_size_ - kDataBlockHeaderSize : 0),
-          max_key_size_(max_key_size) {
-        buffer_.resize(payload_capacity_);
-    }
-
-    DataBlockBuilder(const DataBlockBuilder &) = delete;
-    DataBlockBuilder &operator=(const DataBlockBuilder &) = delete;
-
-    bool add(std::string_view key, std::string_view value);
-    bool sealed() const { return sealed_; }
-    bool finished() const { return finished_; }
-    bool compressed() const { return compressor_id_ != 0; }
-    bool empty() const { return offset_ == 0; }
-    size_t size() const { return offset_; }
-    size_t entry_count() const { return entry_count_; }
-    size_t target_size() const { return target_size_; }
-    size_t total_size() const { return block_.size(); }
-
-    std::string_view finish();
-    void reset();
-    std::string_view last_key() const;
-
-  private:
-    Compressor compressor_;
-    int default_compression_level_ = 1;
-    int *compression_level_ = nullptr;
-    std::string buffer_;
-    std::string compressed_buffer_;
-    std::string block_;
-    size_t target_size_{0};
-    size_t payload_capacity_{0};
-    size_t offset_{0};
-    size_t entry_count_{0};
-    size_t max_key_size_ = kKeyMaxSize;
-    bool sealed_{false};
-    bool finished_{false};
-    uint32_t compressor_id_{0};
-    uint64_t last_entry_offset{0};
+struct BlobHandle {
+    uint64_t file_id = 0;
+    uint64_t offset = 0;
+    uint64_t size = 0;
 };
 
 struct DataBlockEntry {
     std::string_view key;
     std::string_view value;
-    uint32_t in_block_offset = 0;
+};
+
+class DataBlockBuilder {
+  public:
+    explicit DataBlockBuilder(size_t block_size = kDefaultDataBlockSize, size_t max_key_size = kKeyMaxSize)
+        : block_size_(block_size == 0 ? kDefaultDataBlockSize : block_size), max_key_size_(max_key_size) {}
+
+    DataBlockBuilder(const DataBlockBuilder &) = delete;
+    DataBlockBuilder &operator=(const DataBlockBuilder &) = delete;
+
+    bool add(std::string_view key, std::string_view value);
+    bool add_blob(std::string_view key, const BlobHandle &handle);
+
+    bool sealed() const noexcept { return sealed_; }
+    bool finished() const noexcept { return finished_; }
+    bool empty() const noexcept { return offsets_.empty(); }
+    size_t size() const noexcept { return offsets_.size(); }
+    size_t block_size() const noexcept { return block_size_; }
+    size_t max_key_size() const noexcept { return max_key_size_; }
+    size_t total_size() const noexcept { return block_.size(); }
+    std::string_view last_key() const noexcept;
+
+    std::string_view finish();
+    void reset() noexcept;
+
+  private:
+    size_t block_size_;
+    size_t max_key_size_;
+    std::string entries_;
+    std::string block_;
+    std::vector<uint32_t> offsets_;
+    bool sealed_ = false;
+    bool finished_ = false;
 };
 
 class DataBlockReader {
   public:
-    explicit DataBlockReader(std::string_view block, const Compressor &compressor = Compressor{});
+    explicit DataBlockReader(std::string_view body);
 
     DataBlockReader(const DataBlockReader &) = delete;
     DataBlockReader &operator=(const DataBlockReader &) = delete;
 
-    bool valid() const { return valid_; }
-    bool compressed() const { return compressor_id_ != 0; }
-    uint32_t compressor_id() const { return compressor_id_; }
-    size_t size() const { return entries_.size(); }
-    bool empty() const { return entries_.empty(); }
-    size_t entry_count() const { return entry_count_; }
-    size_t uncompressed_size() const { return uncompressed_size_; }
-    const DataBlockEntry &entry(size_t index) const { return entries_[index]; }
+    bool valid() const noexcept { return valid_; }
+    bool empty() const noexcept { return slot_count_ == 0; }
+    size_t size() const noexcept { return slot_count_; }
 
-    // Index of the first entry whose key is >= target under cmp, or size().
     size_t lower_bound(std::string_view target, const Comparator &cmp) const;
+    DataBlockEntry entry(size_t index) const;
+    std::string_view key(size_t index) const;
 
-    // Finds the entry starting at in_block_offset;
-    bool find_offset(uint32_t in_block_offset, size_t *index) const;
-    Iterator *new_iterator(Comparator comparator = Comparator()) const;
+    static bool decode_blob(std::string_view value, BlobHandle *handle);
+    bool blob_entry(size_t index, BlobHandle *handle) const;
+    Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
   private:
-    bool parse_entries_();
+    uint32_t offset_at(size_t index) const noexcept;
 
-    std::string_view block_;
-    std::string storage_;
-    std::string_view data_;
-    std::vector<DataBlockEntry> entries_;
-    size_t uncompressed_size_ = 0;
-    size_t entry_count_ = 0;
-    uint32_t compressor_id_ = 0;
+    std::string_view body_;
+    size_t offsets_offset_ = 0;
+    size_t entries_size_ = 0;
+    uint32_t slot_count_ = 0;
     bool valid_ = false;
 };
 

@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "data_writer.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/compressor.h"
 #include "anchordb/status.h"
+#include "data_writer.h"
 #include "sstable/data_block.h"
 #include "util/coding.h"
 #include <cstdint>
@@ -24,11 +24,20 @@
 
 namespace ANCHORDB_NAMESPACE {
 
+Status validate_data_file_header(std::string_view header) {
+    if (header.size() < kDataFileHeaderSize) { return Status::corruption("DataWriter: file header too short"); }
+    if (std::memcmp(header.data(), kDataMagic, sizeof(kDataMagic)) != 0) {
+        return Status::corruption("DataWriter: file header magic mismatch");
+    }
+    if (static_cast<uint8_t>(header[sizeof(kDataMagic)]) != kDataFormatVersion) {
+        return Status::corruption("DataWriter: file header version mismatch");
+    }
+    return Status::ok();
+}
+
 DataWriter::DataWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
                        int *compression_level, size_t block_size, size_t max_key_size)
-    : target_block_size_(block_size), compressor_(compressor), compression_level_(compression_level),
-      data_block_builder_(compressor_, target_block_size_, compression_level, max_key_size),
-      summary_builder_(data_block_builder_.target_size(), max_key_size) {
+    : compressor_(compressor), compression_level_(compression_level), data_block_builder_(block_size, max_key_size) {
     if (env == nullptr) {
         status_ = Status::invalid_argument("DataWriter: null env");
         return;
@@ -37,12 +46,31 @@ DataWriter::DataWriter(Env *env, const std::string &filename, size_t buffer_size
         status_ = Status::invalid_argument("DataWriter: empty filename");
         return;
     }
-    if (compressor_.compress != nullptr &&
-        (compressor_.id == 0 || compressor_.uncompress == nullptr || compressor_.get_uncompressed_length == nullptr)) {
+    if (compressor_.id != 0) {
+        if (compressor_.compress == nullptr || compressor_.uncompress == nullptr ||
+            compressor_.get_uncompressed_length == nullptr) {
+            status_ = Status::invalid_argument("DataWriter: invalid compressor");
+            return;
+        }
+        compressor_id_ = static_cast<CompressorType>(compressor_.id);
+    } else if (compressor_.compress != nullptr) {
         status_ = Status::invalid_argument("DataWriter: invalid compressor");
         return;
     }
+
     status_ = env->new_writable_file(filename, &data_file_, buffer_size);
+    if (!status_.is_ok()) { return; }
+
+    char header[kDataFileHeaderSize];
+    std::memcpy(header, kDataMagic, sizeof(kDataMagic));
+    header[sizeof(kDataMagic)] = static_cast<char>(kDataFormatVersion);
+    header[sizeof(kDataMagic) + 1] = 0;
+    header[sizeof(kDataMagic) + 2] = 0;
+    header[sizeof(kDataMagic) + 3] = 0;
+
+    status_ = data_file_->append(std::string_view(header, kDataFileHeaderSize));
+    if (!status_.is_ok()) { return; }
+    offset_ = kDataFileHeaderSize;
 }
 
 void DataWriter::add(std::string_view key, std::string_view value) {
@@ -67,18 +95,55 @@ void DataWriter::add(std::string_view key, std::string_view value) {
     }
 }
 
+void DataWriter::add_blob(std::string_view key, const BlobHandle &handle) {
+    if (!status_.is_ok() || finished_) { return; }
+
+    if (!data_block_builder_.add_blob(key, handle)) {
+        if (data_block_builder_.empty()) {
+            if (data_block_builder_.sealed()) { data_block_builder_.reset(); }
+            status_ = Status::invalid_argument("DataWriter: entry too large for data block");
+            return;
+        }
+        if (!data_block_builder_.sealed()) {
+            status_ = Status::invalid_argument("DataWriter: key too large for data block");
+            return;
+        }
+        flush_block_();
+        if (!status_.is_ok()) { return; }
+        if (!data_block_builder_.add_blob(key, handle)) {
+            status_ = Status::invalid_argument("DataWriter: entry too large for data block");
+            return;
+        }
+    }
+}
+
 void DataWriter::flush_block_() {
-    std::string_view block = data_block_builder_.finish();
-    if (!summary_builder_.add(data_block_builder_.last_key(), offset_, static_cast<uint32_t>(block.size()))) {
-        status_ = Status::invalid_argument("DataWriter: separator key too large for data summary");
-        return;
+    std::string_view body = data_block_builder_.finish();
+    std::string_view stored = body;
+    if (compressor_id_ != CompressorType::None) {
+        int *level = compression_level_ != nullptr ? compression_level_ : &default_compression_level_;
+        if (!compressor_.compress(body.data(), body.size(), &compressed_block_, level)) {
+            status_ = Status::io_error("DataWriter: block compression failed");
+            return;
+        }
+        stored = compressed_block_;
     }
 
-    status_ = data_file_->append(block);
+    char header[kDataBlockHeaderSize];
+    header[0] = static_cast<char>(static_cast<uint8_t>(compressor_id_));
+    header[1] = 0;
+    header[2] = 0;
+    header[3] = 0;
+    char *ptr = write_fixed_64(header + 4, body.size());
+    ptr = write_fixed_64(ptr, stored.size());
+
+    status_ = data_file_->append(std::string_view(header, kDataBlockHeaderSize));
+    if (status_.is_ok()) { status_ = data_file_->append(stored); }
     if (!status_.is_ok()) { return; }
 
-    offset_ += block.size();
+    offset_ += kDataBlockHeaderSize + stored.size();
     ++block_count_;
+    compressed_block_.clear();
     data_block_builder_.reset();
 }
 
@@ -90,34 +155,11 @@ void DataWriter::finish() {
         if (!status_.is_ok()) { return; }
     }
 
-    std::string_view summary = summary_builder_.finish();
-    if (block_count_ > UINT32_MAX || summary.size() > UINT32_MAX) {
-        status_ = Status::invalid_argument("DataWriter: data summary too large");
-        return;
-    }
-    const uint64_t summary_offset = offset_;
-    const uint32_t summary_size = static_cast<uint32_t>(summary.size());
-
-    status_ = data_file_->append(summary);
-    if (!status_.is_ok()) { return; }
-    offset_ += summary.size();
-
-    char footer[kDataFooterSize];
-    char *ptr = footer;
-
-    std::memcpy(ptr, kDataMagic, sizeof(kDataMagic));
-    ptr += sizeof(kDataMagic);
-    ptr = write_fixed_32(ptr, kDataFormatVersion);
-    ptr = write_fixed_64(ptr, summary_offset);
-    ptr = write_fixed_32(ptr, summary_size);
-    ptr = write_fixed_32(ptr, compressor_.compress != nullptr ? compressor_.id : 0);
-    ptr = write_fixed_32(ptr, static_cast<uint32_t>(block_count_));
-
-    status_ = data_file_->append(std::string_view(footer, kDataFooterSize));
-    if (status_.is_ok()) { status_ = data_file_->sync(); }
+    Status sync_status = data_file_->sync();
     Status close_status = data_file_->close();
     delete data_file_;
     data_file_ = nullptr;
+    if (status_.is_ok()) { status_ = sync_status; }
     if (status_.is_ok()) { status_ = close_status; }
     if (!status_.is_ok()) { return; }
 

@@ -48,7 +48,7 @@ class FilterBuilder {
 
 class FilterReader {
   public:
-    FilterReader(const Filter &filter, std::string_view filter_data, uint32_t filter_id, uint32_t key_count);
+    FilterReader(const Filter &filter, std::string_view filter_data, uint8_t filter_id, uint32_t key_count);
 
     bool valid() const { return valid_; }
     bool key_may_match(std::string_view key) const;

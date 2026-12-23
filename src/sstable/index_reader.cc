@@ -15,14 +15,15 @@
 #include "index_reader.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/status.h"
-#include "index_block.h"
-#include "sstable/data_writer.h"
+#include "sstable/index_block.h"
 #include "sstable/index_writer.h"
 #include "util/coding.h"
+#include "util/crc32.h"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -74,36 +75,46 @@ IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator
     status_ = read_exact(index_file_, file_size - kIndexFooterSize, kIndexFooterSize, &footer_buf, &footer);
     if (!status_.is_ok()) { return; }
 
+    const uint32_t stored_crc = decode_fixed_32(footer.data() + kIndexFooterSize - sizeof(uint32_t));
+    if (mask(value(footer.data(), kIndexFooterSize - sizeof(uint32_t))) != stored_crc) {
+        status_ = Status::corruption("IndexReader: footer crc mismatch");
+        return;
+    }
+
     if (std::memcmp(footer.data(), kIndexMagic, sizeof(kIndexMagic)) != 0) {
         status_ = Status::corruption("IndexReader: footer magic mismatch");
         return;
     }
 
     const char *ptr = footer.data() + sizeof(kIndexMagic);
-    if (decode_fixed_32(ptr) != kIndexFormatVersion) {
+    const auto version = static_cast<uint8_t>(*ptr++);
+    if (version != kIndexFormatVersion) {
         status_ = Status::corruption("IndexReader: footer version mismatch");
         return;
     }
+    compressor_id_ = static_cast<CompressorType>(static_cast<uint8_t>(*ptr++));
+    filter_id_ = static_cast<FilterType>(static_cast<uint8_t>(*ptr++));
+    ++ptr;
 
-    const uint64_t summary_offset = decode_fixed_64(ptr);
-    const uint32_t summary_size = decode_fixed_32(ptr);
-    const uint64_t filter_offset = decode_fixed_64(ptr);
-    const uint32_t filter_size = decode_fixed_32(ptr);
-    compressor_id_ = decode_fixed_32(ptr);
-    block_size_ = decode_fixed_32(ptr);
-    const uint32_t block_count = decode_fixed_32(ptr);
-    const uint32_t filter_id = decode_fixed_32(ptr);
-    const uint32_t key_count = decode_fixed_32(ptr);
+    const uint64_t summary_offset = read_fixed_64(ptr);
+    const uint64_t summary_size = read_fixed_64(ptr);
+    const uint64_t filter_offset = read_fixed_64(ptr);
+    const uint64_t filter_size = read_fixed_64(ptr);
+    const uint32_t block_count = read_fixed_32(ptr);
+    const uint32_t key_count = read_fixed_32(ptr);
+    (void)read_fixed_32(ptr);
 
-    if (compressor_id_ != 0 && (compressor_.id != compressor_id_ || compressor_.uncompress == nullptr ||
-                                compressor_.get_uncompressed_length == nullptr)) {
-        status_ = Status::corruption("IndexReader: compressor unavailable");
-        return;
-    }
-
-    if (block_size_ == 0 || round_index_block_size(block_size_) != block_size_) {
-        status_ = Status::corruption("IndexReader: invalid block size", std::to_string(block_size_));
-        return;
+    if (compressor_id_ != CompressorType::None) {
+        const auto wanted_id = static_cast<uint8_t>(compressor_id_);
+        if (compressor_.id != wanted_id || compressor_.uncompress == nullptr ||
+            compressor_.get_uncompressed_length == nullptr) {
+            compressor_ = new_compressor_by_id(wanted_id);
+        }
+        if (compressor_.id != wanted_id || compressor_.uncompress == nullptr ||
+            compressor_.get_uncompressed_length == nullptr) {
+            status_ = Status::corruption("IndexReader: compressor unavailable");
+            return;
+        }
     }
 
     const uint64_t data_end = file_size - kIndexFooterSize;
@@ -119,12 +130,17 @@ IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator
         status_ = Status::corruption("IndexReader: metadata regions are not contiguous");
         return;
     }
+    if (summary_size > std::numeric_limits<size_t>::max() || filter_size > std::numeric_limits<size_t>::max()) {
+        status_ = Status::corruption("IndexReader: metadata region too large");
+        return;
+    }
 
     std::string_view summary_view;
-    status_ = read_exact(index_file_, summary_offset, summary_size, &summary_buffer_, &summary_view);
+    status_ =
+        read_exact(index_file_, summary_offset, static_cast<size_t>(summary_size), &summary_buffer_, &summary_view);
     if (!status_.is_ok()) { return; }
 
-    summary_ = new IndexSummaryReader(summary_buffer_, comparator_);
+    summary_ = new SummaryReader(summary_buffer_, comparator_);
     if (!summary_->valid()) {
         status_ = Status::corruption("IndexReader: invalid summary");
         return;
@@ -135,7 +151,7 @@ IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator
     }
 
     for (size_t i = 0; i < summary_->size(); ++i) {
-        const IndexSummaryEntry &entry = summary_->entry(i);
+        const SummaryEntry entry = summary_->entry(i);
         if (entry.stored_size == 0 || entry.block_offset > summary_offset ||
             entry.stored_size > summary_offset - entry.block_offset) {
             status_ = Status::corruption("IndexReader: summary entry out of range", std::to_string(entry.block_offset));
@@ -143,12 +159,13 @@ IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator
         }
     }
 
-    if (filter_id != 0) {
+    if (filter_id_ != FilterType::None) {
         std::string_view filter_view;
-        status_ = read_exact(index_file_, filter_offset, filter_size, &filter_buffer_, &filter_view);
+        status_ =
+            read_exact(index_file_, filter_offset, static_cast<size_t>(filter_size), &filter_buffer_, &filter_view);
         if (!status_.is_ok()) { return; }
 
-        FilterReader *parsed = new FilterReader(filter, filter_buffer_, filter_id, key_count);
+        FilterReader *parsed = new FilterReader(filter, filter_buffer_, static_cast<uint8_t>(filter_id_), key_count);
         if (parsed->valid()) {
             filter_ = parsed;
         } else {
@@ -167,12 +184,16 @@ Status IndexReader::read_block_(size_t block_index, std::string *stored_buf, std
         return Status::invalid_argument("IndexReader: block index out of range");
     }
 
-    const IndexSummaryEntry &entry = summary_->entry(block_index);
+    const SummaryEntry entry = summary_->entry(block_index);
+    if (entry.stored_size > std::numeric_limits<size_t>::max()) {
+        return Status::corruption("IndexReader: index block too large");
+    }
+
     std::string_view stored;
-    Status s = read_exact(index_file_, entry.block_offset, entry.stored_size, stored_buf, &stored);
+    Status s = read_exact(index_file_, entry.block_offset, static_cast<size_t>(entry.stored_size), stored_buf, &stored);
     if (!s.is_ok()) { return s; }
 
-    if (compressor_id_ == 0) {
+    if (compressor_id_ == CompressorType::None) {
         *out = stored;
         return Status::ok();
     }
@@ -181,12 +202,8 @@ Status IndexReader::read_block_(size_t block_index, std::string *stored_buf, std
     if (!compressor_.get_uncompressed_length(stored.data(), stored.size(), &uncompressed_size)) {
         return Status::corruption("IndexReader: bad compressed index block length");
     }
-    if (uncompressed_size != block_size_) {
-        return Status::corruption("IndexReader: unexpected uncompressed index block size",
-                                  std::to_string(uncompressed_size));
-    }
     plain_buf->resize(uncompressed_size);
-    if (!compressor_.uncompress(stored.data(), stored.size(), plain_buf->data())) {
+    if (uncompressed_size != 0 && !compressor_.uncompress(stored.data(), stored.size(), plain_buf->data())) {
         return Status::corruption("IndexReader: index block decompression failed");
     }
     *out = std::string_view(plain_buf->data(), uncompressed_size);
@@ -280,7 +297,7 @@ class IndexReaderIterator : public Iterator {
         status_ = reader_->read_block_(block_index, &stored_buf_, &plain_buf_, &block);
         if (!status_.is_ok()) { return false; }
 
-        block_reader_ = new IndexBlockReader(block, reader_->block_size_);
+        block_reader_ = new IndexBlockReader(block);
         if (!block_reader_->valid()) {
             status_ = Status::corruption("IndexReader: invalid index block", std::to_string(block_index));
             invalidate_();

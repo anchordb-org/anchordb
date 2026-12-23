@@ -15,7 +15,6 @@
 #include "bloom.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/filter.h"
-#include "filter_ids.h"
 
 namespace ANCHORDB_NAMESPACE {
 
@@ -77,7 +76,7 @@ Filter make_bloom_filter(size_t bits_per_key) {
     if (k_ > 30) k_ = 30;
     const BloomFilterState *state = intern_bloom_state(bits_per_key_, k_);
 
-    return Filter{kBloomFilterID, state, &bloom_create, &bloom_match, nullptr};
+    return Filter{static_cast<uint8_t>(FilterType::Bloom), state, &bloom_create, &bloom_match, nullptr};
 }
 
 } // namespace ANCHORDB_NAMESPACE

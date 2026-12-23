@@ -16,7 +16,8 @@
 
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/comparator.h"
-#include "db/db_format.h"
+#include "anchordb/iterator.h"
+#include "sstable/sstable_common.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -25,75 +26,65 @@
 
 namespace ANCHORDB_NAMESPACE {
 
+inline constexpr size_t kDefaultSummaryMaxKeySize = kKeyMaxSize;
+inline constexpr size_t kSummaryTrailerSize = 2 * sizeof(uint32_t);
+
 struct SummaryEntry {
     std::string_view key;
-    uint32_t block_offset;
-    uint32_t stored_size;
+    uint64_t block_offset = 0;
+    uint64_t stored_size = 0;
 };
 
 class SummaryBuilder {
   public:
-    explicit SummaryBuilder(size_t block_size, size_t max_key_size)
-        : block_size_(static_cast<uint32_t>(block_size)), max_key_size_(max_key_size) {
-        buffer_.resize(256);
-    }
+    explicit SummaryBuilder(size_t max_key_size = kDefaultSummaryMaxKeySize) : max_key_size_(max_key_size) {}
 
     SummaryBuilder(const SummaryBuilder &) = delete;
     SummaryBuilder &operator=(const SummaryBuilder &) = delete;
 
-    bool add(std::string_view key, uint32_t block_offset, uint32_t block_size);
-    size_t size() const { return entry_count_; }
-    bool empty() const { return entry_count_ == 0; }
-    size_t byte_size() const { return offset_; }
-    uint32_t block_size() const { return block_size_; }
-    size_t max_key_size() const { return max_key_size_; }
+    bool add(std::string_view key, uint64_t block_offset, uint64_t stored_size);
 
-    std::string_view finish() {
-        buffer_.resize(offset_);
-        return buffer_;
-    }
+    bool empty() const noexcept { return offsets_.empty(); }
+    size_t size() const noexcept { return offsets_.size(); }
+    size_t byte_size() const noexcept { return block_.size(); }
+    size_t max_key_size() const noexcept { return max_key_size_; }
 
-    void reset() {
-        buffer_.clear();
-        entry_count_ = 0;
-        offset_ = 0;
-    }
+    std::string_view finish();
+    void reset() noexcept;
 
   private:
-    size_t block_size_{0};
-    size_t max_key_size_ = kDefaultMaxKeySize;
-    std::string buffer_;
-    size_t offset_ = 0;
-    size_t entry_count_ = 0;
+    size_t max_key_size_;
+    std::string entries_;
+    std::string block_;
+    std::vector<uint32_t> offsets_;
 };
 
 class SummaryReader {
   public:
-    explicit SummaryReader(std::string_view buffer, Comparator comparator = Comparator{});
+    explicit SummaryReader(std::string_view summary, Comparator comparator = Comparator{});
 
     SummaryReader(const SummaryReader &) = delete;
     SummaryReader &operator=(const SummaryReader &) = delete;
 
-    bool valid() const { return valid_; }
+    bool valid() const noexcept { return valid_; }
+    bool empty() const noexcept { return entry_count_ == 0; }
+    size_t size() const noexcept { return entry_count_; }
 
-    // Returns false when the buffer is invalid or the target is past the last block.
-    // `block_size` is the stored size fo the block after any compression if applied.
-    bool seek(std::string_view target, uint64_t *block_offset, uint32_t *block_size) const;
-
-    // Index of the first entry whose key is >= target, or size() when every
-    // stored key is smaller (or the buffer is invalid).
+    bool seek(std::string_view target, uint64_t *block_offset, uint64_t *stored_size) const;
     size_t lower_bound(std::string_view target) const;
-
-    size_t size() const { return entries_.size(); }
-    bool empty() const { return entries_.empty(); }
-
-    const std::vector<SummaryEntry> &entries() const { return entries_; }
-    const SummaryEntry &entry(size_t index) const { return entries_[index]; }
+    SummaryEntry entry(size_t index) const;
+    std::string_view key(size_t index) const;
+    Iterator *new_iterator(Comparator comparator = Comparator{}) const;
 
   private:
+    uint32_t offset_at(size_t index) const noexcept;
+
+    std::string_view summary_;
     Comparator comparator_;
-    std::vector<SummaryEntry> entries_;
-    bool valid_;
+    size_t offsets_offset_ = 0;
+    size_t entries_size_ = 0;
+    uint32_t entry_count_ = 0;
+    bool valid_ = false;
 };
 
 } // namespace ANCHORDB_NAMESPACE

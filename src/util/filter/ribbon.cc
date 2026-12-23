@@ -15,7 +15,6 @@
 #include "ribbon.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/filter.h"
-#include "filter_ids.h"
 #include <algorithm>
 #include <bit>
 #include <cstddef>
@@ -150,7 +149,7 @@ bool ribbon_match(const void *state_ptr, std::string_view key, std::string_view 
 Filter make_ribbon_filter(size_t bits_per_key) {
     size_t bits_per_key_ = (bits_per_key >= 2) ? bits_per_key : 10;
     const RibbonState *state = intern_ribbon_state(bits_per_key_);
-    return Filter{kRibbonFilterID, state, &ribbon_create, &ribbon_match, nullptr};
+    return Filter{static_cast<uint8_t>(FilterType::Ribbon), state, &ribbon_create, &ribbon_match, nullptr};
 }
 
 } // namespace ANCHORDB_NAMESPACE

@@ -101,6 +101,7 @@ uint64_t xx_hash64(std::string_view slice, uint64_t seed) {
             v4 = round(v4, u4);
             p += 32;
         } while (p <= limit);
+        len &= 31;
 
         auto merge = [](uint64_t acc, uint64_t val) {
             val *= PRIME64_2;

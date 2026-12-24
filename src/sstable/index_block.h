@@ -54,7 +54,7 @@ struct IndexBlockEntry {
 
 class IndexBlockBuilder {
   public:
-    explicit IndexBlockBuilder(size_t block_size = kDefaultIndexBlockSize, size_t max_key_size = kKeyMaxSize)
+    explicit IndexBlockBuilder(size_t block_size = kDefaultIndexBlockSize, size_t max_key_size = kDefaultMaxKeySize)
         : block_size_(block_size), max_key_size_(max_key_size) {}
 
     IndexBlockBuilder(const IndexBlockBuilder &) = delete;

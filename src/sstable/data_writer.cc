@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "data_writer.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/compressor.h"
 #include "anchordb/status.h"
-#include "data_writer.h"
 #include "sstable/data_block.h"
 #include "util/coding.h"
 #include <cstdint>
 #include <cstring>
+#include <string>
 #include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
@@ -52,7 +53,12 @@ DataWriter::DataWriter(Env *env, const std::string &filename, size_t buffer_size
             status_ = Status::invalid_argument("DataWriter: invalid compressor");
             return;
         }
-        compressor_id_ = static_cast<CompressorType>(compressor_.id);
+        const auto compressor_type = static_cast<CompressorType>(compressor_.id);
+        if (!is_valid_compressor_type(compressor_type)) {
+            status_ = Status::invalid_argument("DataWriter: unknown compressor id", std::to_string(compressor_.id));
+            return;
+        }
+        compressor_id_ = compressor_type;
     } else if (compressor_.compress != nullptr) {
         status_ = Status::invalid_argument("DataWriter: invalid compressor");
         return;
@@ -73,12 +79,11 @@ DataWriter::DataWriter(Env *env, const std::string &filename, size_t buffer_size
     offset_ = kDataFileHeaderSize;
 }
 
-void DataWriter::add(std::string_view key, std::string_view value) {
+void DataWriter::add_inline(std::string_view key, std::string_view value) {
     if (!status_.is_ok() || finished_) { return; }
 
-    if (!data_block_builder_.add(key, value)) {
+    if (!data_block_builder_.add_inline(key, value)) {
         if (data_block_builder_.empty()) {
-            if (data_block_builder_.sealed()) { data_block_builder_.reset(); }
             status_ = Status::invalid_argument("DataWriter: entry too large for data block");
             return;
         }
@@ -88,7 +93,7 @@ void DataWriter::add(std::string_view key, std::string_view value) {
         }
         flush_block_();
         if (!status_.is_ok()) { return; }
-        if (!data_block_builder_.add(key, value)) {
+        if (!data_block_builder_.add_inline(key, value)) {
             status_ = Status::invalid_argument("DataWriter: entry too large for data block");
             return;
         }
@@ -100,7 +105,6 @@ void DataWriter::add_blob(std::string_view key, const BlobHandle &handle) {
 
     if (!data_block_builder_.add_blob(key, handle)) {
         if (data_block_builder_.empty()) {
-            if (data_block_builder_.sealed()) { data_block_builder_.reset(); }
             status_ = Status::invalid_argument("DataWriter: entry too large for data block");
             return;
         }
@@ -115,6 +119,11 @@ void DataWriter::add_blob(std::string_view key, const BlobHandle &handle) {
             return;
         }
     }
+}
+
+void DataWriter::flush() {
+    if (!status_.is_ok() || finished_ || data_block_builder_.empty()) { return; }
+    flush_block_();
 }
 
 void DataWriter::flush_block_() {
@@ -141,7 +150,9 @@ void DataWriter::flush_block_() {
     if (status_.is_ok()) { status_ = data_file_->append(stored); }
     if (!status_.is_ok()) { return; }
 
-    offset_ += kDataBlockHeaderSize + stored.size();
+    last_block_offset_ = offset_;
+    last_block_size_ = kDataBlockHeaderSize + stored.size();
+    offset_ += last_block_size_;
     ++block_count_;
     compressed_block_.clear();
     data_block_builder_.reset();

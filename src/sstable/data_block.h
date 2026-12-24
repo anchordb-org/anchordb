@@ -44,13 +44,13 @@ struct DataBlockEntry {
 
 class DataBlockBuilder {
   public:
-    explicit DataBlockBuilder(size_t block_size = kDefaultDataBlockSize, size_t max_key_size = kKeyMaxSize)
+    explicit DataBlockBuilder(size_t block_size = kDefaultDataBlockSize, size_t max_key_size = kDefaultMaxKeySize)
         : block_size_(block_size == 0 ? kDefaultDataBlockSize : block_size), max_key_size_(max_key_size) {}
 
     DataBlockBuilder(const DataBlockBuilder &) = delete;
     DataBlockBuilder &operator=(const DataBlockBuilder &) = delete;
 
-    bool add(std::string_view key, std::string_view value);
+    bool add_inline(std::string_view key, std::string_view value);
     bool add_blob(std::string_view key, const BlobHandle &handle);
 
     bool sealed() const noexcept { return sealed_; }

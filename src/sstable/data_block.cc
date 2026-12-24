@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "sstable/data_block.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/iterator.h"
-#include "sstable/data_block.h"
 #include "util/coding.h"
 #include <cassert>
 #include <cstddef>
@@ -54,7 +54,7 @@ size_t encoded_entry_size(std::string_view key, std::string_view value) {
 
 } // namespace
 
-bool DataBlockBuilder::add(std::string_view key, std::string_view value) {
+bool DataBlockBuilder::add_inline(std::string_view key, std::string_view value) {
     if (finished_ || sealed_) { return false; }
     if (key.size() > max_key_size_ || key.size() > std::numeric_limits<uint32_t>::max()) { return false; }
     if (offsets_.size() >= std::numeric_limits<uint32_t>::max()) { return false; }
@@ -89,7 +89,7 @@ bool DataBlockBuilder::add_blob(std::string_view key, const BlobHandle &handle) 
     char *p = encode_varint_64(encoded, handle.file_id);
     p = encode_varint_64(p, handle.offset);
     p = encode_varint_64(p, handle.size);
-    return add(key, std::string_view(encoded, static_cast<size_t>(p - encoded)));
+    return add_inline(key, std::string_view(encoded, static_cast<size_t>(p - encoded)));
 }
 
 std::string_view DataBlockBuilder::last_key() const noexcept {
@@ -172,11 +172,13 @@ uint32_t DataBlockReader::offset_at(size_t index) const noexcept {
 size_t DataBlockReader::lower_bound(std::string_view target, const Comparator &cmp) const {
     if (!valid_) { return 0; }
 
+    Comparator comparator = cmp;
+    if (comparator.compare == nullptr) { comparator = new_byte_wise_comparator(); }
     size_t low = 0;
     size_t high = slot_count_;
     while (low < high) {
         const size_t mid = low + (high - low) / 2;
-        if (cmp.compare(key(mid), target) < 0) {
+        if (comparator.compare(key(mid), target) < 0) {
             low = mid + 1;
         } else {
             high = mid;

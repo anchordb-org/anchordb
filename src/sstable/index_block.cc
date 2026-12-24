@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "sstable/index_block.h"
 #include "anchordb/anchordb_namespace.h"
 #include "db/db_format.h"
-#include "sstable/index_block.h"
 #include "util/coding.h"
 #include "util/crc32.h"
 #include <cassert>
@@ -196,11 +196,13 @@ uint32_t IndexBlockReader::offset_at(size_t index) const noexcept {
 size_t IndexBlockReader::lower_bound(std::string_view target, const Comparator &cmp) const {
     if (!valid_) { return 0; }
 
+    Comparator comparator = cmp;
+    if (comparator.compare == nullptr) { comparator = new_byte_wise_comparator(); }
     size_t low = 0;
     size_t high = slot_count_;
     while (low < high) {
         const size_t mid = low + (high - low) / 2;
-        if (cmp.compare(key(mid), target) < 0) {
+        if (comparator.compare(key(mid), target) < 0) {
             low = mid + 1;
         } else {
             high = mid;

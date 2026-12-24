@@ -15,85 +15,118 @@
 #pragma once
 
 #include "anchordb/anchordb_namespace.h"
+#include "anchordb/cache.h"
 #include "anchordb/comparator.h"
 #include "anchordb/compressor.h"
+#include "anchordb/env.h"
 #include "anchordb/filter.h"
-#include "anchordb/options.h"
 #include "anchordb/status.h"
 #include "cache/cache_key.h"
 #include "cache/cache_wrapper.h"
+#include "file/filename.h"
+#include "sstable/block_cache.h"
 #include "sstable/table_reader.h"
+#include "sstable/vlog_cache.h"
+#include "util/coding.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace ANCHORDB_NAMESPACE {
 
-class EntryIterator;
-
-// Caches open TableReaders so repeated reads of the same table number avoid
-// re-opening files and re-parsing the summary.  The backing Cache is injected
-// and owned through a CacheWrapper: pass any Cache implementation (a built-in
-// policy from new_cache(...) or a custom subclass) to plug in a replacement
-// policy.
-//
-// `comparator`, `compressor` and `filter` are forwarded unchanged to
-// TableReader::open, so cached readers use the same ordering and codecs the
-// writer used.  The DB/orchestrator layer derives these (and the cache
-// sizes/policies) from Options.  The resident summary and filter are charged to
-// the cache; index blocks are read and decompressed per lookup.
-//
-// A cached TableReader is kept alive while a Handle on it is outstanding,
-// so the cache may evict and delete it once the handle is released.
 class TableCache {
   public:
-    // Takes ownership of `table_cache`; it must be non-null until destruction.
-    // `block_cache` is the shared Cache for decompressed -Data.adb blocks
-    // (Options::block_cache).  It is borrowed, not owned, and must be non-null;
-    // a zero-capacity cache disables retention without changing ownership.
     TableCache(Env *env, std::string db_dir, const Comparator &comparator, const Compressor &compressor,
-               const Filter &filter, Cache *table_cache, Cache *block_cache);
+               const Filter &filter, BlockCache *block_cache, VlogReaderCache *vlog_cache, Cache *cache)
+        : env_(env), db_dir_(std::move(db_dir)), comparator_(comparator), compressor_(compressor), filter_(filter),
+          block_cache_(block_cache), vlog_cache_(vlog_cache), cache_(cache), key_namespace_(cache) {}
+
+    ~TableCache() = default;
 
     TableCache(const TableCache &) = delete;
     TableCache &operator=(const TableCache &) = delete;
 
-    // Point lookup against table `table_number`, opening and caching the table
-    // on first use.  Fills *out with the unresolved version (a tombstone is
-    // returned as an entry); the DB layer resolves any blob handle.
-    Status lookup_unresolved(uint64_t table_number, std::string_view key, ValueRef *out, std::string *scratch);
+    class Handle {
+      public:
+        Handle() = default;
 
-    // Returns a heap-allocated unresolved entry iterator over `table_number`
-    // (caller deletes).  The iterator keeps its table reader alive
-    // independently of the cache.
-    Status new_iterator(uint64_t table_number, EntryIterator **iter);
+        TableReader *value() const {
+            if (!pin_) { return nullptr; }
+            return static_cast<TableReader *>(pin_.value());
+        }
+        explicit operator bool() const { return static_cast<bool>(pin_); }
 
-    // Drops the cached entry for `table_number` (e.g. after compaction).
-    Status erase(uint64_t table_number);
+      private:
+        friend class TableCache;
+        explicit Handle(Cache::Handle pin) : pin_(std::move(pin)) {}
+        Cache::Handle pin_;
+    };
 
-    size_t total_charge() const { return cache_.valid() ? cache_.total_charge() : 0; }
+    Status get(uint64_t table_number, Handle *handle) {
+        if (handle == nullptr) { return Status::invalid_argument("TableCache: null handle"); }
+        *handle = Handle();
+        if (env_ == nullptr) { return Status::invalid_argument("TableCache: null env"); }
+        if (block_cache_ == nullptr || vlog_cache_ == nullptr) {
+            return Status::invalid_argument("TableCache: null block or vlog cache");
+        }
+        if (!cache_.valid()) { return Status::invalid_argument("TableCache: no cache"); }
+
+        const std::string key = make_key(table_number);
+        Cache::Handle pin = cache_.get(key);
+        if (pin) {
+            *handle = Handle(std::move(pin));
+            return Status::ok();
+        }
+
+        TableReader *reader = new TableReader(env_, table_data_filename(db_dir_, table_number),
+                                              table_index_filename(db_dir_, table_number), table_number, block_cache_,
+                                              vlog_cache_, comparator_, compressor_, filter_);
+        if (!reader->valid()) {
+            const Status s = reader->status();
+            delete reader;
+            return s;
+        }
+
+        Cache::Handle inserted = cache_.insert(key, reader, reader->cache_charge(), &TableCache::delete_entry);
+        if (!inserted) {
+            delete reader;
+            return Status::io_error("TableCache: failed to insert into cache");
+        }
+        *handle = Handle(std::move(inserted));
+        return Status::ok();
+    }
+
+    Status erase(uint64_t table_number) {
+        if (!cache_.valid()) { return Status::invalid_argument("TableCache: no cache"); }
+        cache_.erase(make_key(table_number));
+        return Status::ok();
+    }
+
+    size_t size() const { return cache_.valid() ? cache_.total_charge() : 0; }
     uint64_t namespace_id() const { return key_namespace_.id(); }
 
   private:
-    // Looks up or opens the table.  On success `*pin` owns the reader and
-    // `*reader` points at it.
-    Status find_table(uint64_t table_number, Cache::Handle *pin, TableReader **reader);
+    std::string make_key(uint64_t table_number) const {
+        std::string key;
+        key.reserve(CacheKeyNamespace::kPrefixSize + sizeof(uint64_t));
+        key_namespace_.append_prefix(&key);
+        put_fixed_64(&key, table_number);
+        return key;
+    }
 
-    // Builds the namespaced cache key for a table number.
-    std::string cache_key(uint64_t table_number) const;
+    static void delete_entry(void *value) { delete static_cast<TableReader *>(value); }
 
-    // Cache deleter for a TableReader* cache value.
-    static void delete_entry(std::string_view key, void *value);
-
-    Env *env_;
+    Env *env_ = nullptr;
+    std::string db_dir_;
     Comparator comparator_;
     Compressor compressor_;
     Filter filter_;
-    std::string db_dir_;
+    BlockCache *block_cache_ = nullptr;
+    VlogReaderCache *vlog_cache_ = nullptr;
     CacheWrapper cache_;
     CacheKeyNamespace key_namespace_;
-    // Borrowed; never null.
-    Cache *block_cache_;
 };
 
 } // namespace ANCHORDB_NAMESPACE

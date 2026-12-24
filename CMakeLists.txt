@@ -121,7 +121,6 @@ target_sources(anchordb
         src/sstable/data_block.h
         src/sstable/data_block.cc
         src/sstable/block_cache.h
-        src/sstable/block_cache.cc
         src/sstable/data_writer.h
         src/sstable/data_writer.cc
         src/sstable/filter.h
@@ -135,15 +134,13 @@ target_sources(anchordb
         src/sstable/summary.h
         src/sstable/summary.cc
         src/sstable/sstable_common.h
-        src/sstable/table_file_set.h
-        src/sstable/table_builder.h
-        src/sstable/table_builder.cc
+        src/sstable/table_writer.h
+        src/sstable/table_writer.cc
         src/sstable/table_reader.h
         src/sstable/table_reader.cc
         src/sstable/table_cache.h
-        src/sstable/table_cache.cc
-        src/sstable/table_cursor.h
-        src/sstable/table_cursor.cc
+        src/sstable/vlog.h
+        src/sstable/vlog_cache.h
         src/memory/aligned_buffer.h
         src/memory/aligned_buffer.cc
         src/memory/arena.h

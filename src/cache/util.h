@@ -25,7 +25,7 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-using CacheDeleter = void (*)(std::string_view key, void *value);
+using CacheDeleter = void (*)(void *value);
 
 struct DeferredValue {
     CacheDeleter deleter{nullptr};
@@ -52,7 +52,7 @@ inline void flush_deferred(HandleBase *h) {
     DeferredValue *d = h->deferred;
     while (d != nullptr) {
         DeferredValue *next = d->next;
-        if (d->deleter != nullptr) { d->deleter(h->key(), d->value); }
+        if (d->deleter != nullptr) { d->deleter(d->value); }
         delete d;
         d = next;
     }
@@ -67,10 +67,10 @@ inline void install_value(HandleBase *h, void *value, CacheDeleter deleter) {
             if (d != nullptr) {
                 h->deferred = d;
             } else {
-                (*h->deleter)(h->key(), h->value);
+                (*h->deleter)(h->value);
             }
         } else {
-            (*h->deleter)(h->key(), h->value);
+            (*h->deleter)(h->value);
         }
     }
     h->value = value;

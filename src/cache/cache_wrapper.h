@@ -41,8 +41,7 @@ class CacheWrapper {
     }
 
     bool valid() const { return cache_ != nullptr; }
-    Cache::Handle insert(std::string_view key, void *value, size_t charge,
-                         void (*deleter)(std::string_view key, void *value)) {
+    Cache::Handle insert(std::string_view key, void *value, size_t charge, void (*deleter)(void *value)) {
         return cache_->insert(key, value, charge, deleter);
     }
     Cache::Handle get(std::string_view key) { return cache_->get(key); }

@@ -37,8 +37,7 @@ template <typename Shard, typename Entry> class ShardedCache final : public Cach
 
     ~ShardedCache() override = default;
 
-    Handle insert(std::string_view key, void *value, size_t charge,
-                  void (*deleter)(std::string_view key, void *value)) override {
+    Handle insert(std::string_view key, void *value, size_t charge, void (*deleter)(void *value)) override {
         const uint64_t hash = hash_slice(key);
         KeyHash hkey{key, hash};
         Entry *e = shard_[shard_of(hash)].insert(hkey, value, charge, deleter);

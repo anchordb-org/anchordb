@@ -21,8 +21,8 @@
 #include "anchordb/status.h"
 #include "sstable/filter.h"
 #include "sstable/index_block.h"
-#include "sstable/summary.h"
 #include "sstable/sstable_common.h"
+#include "sstable/summary.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -39,7 +39,7 @@ class IndexWriter {
   public:
     IndexWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
                 const Filter &filter, int *compression_level = nullptr, size_t block_size = kDefaultIndexBlockSize,
-                size_t max_key_size = kKeyMaxSize);
+                size_t max_key_size = kDefaultMaxKeySize);
 
     ~IndexWriter() { close_index_(); }
 
@@ -56,6 +56,8 @@ class IndexWriter {
 
     const Status &status() const { return status_; }
     bool finished() const { return finished_; }
+    size_t block_count() const { return block_count_; }
+    uint64_t bytes_written() const { return offset_; }
 
   private:
     void flush_block_();

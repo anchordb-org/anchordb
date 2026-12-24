@@ -71,8 +71,7 @@ class ANCHORDB_EXPORT Cache {
 
     // Inserts key -> value, and returns a handle pinning the new entry.
     // An existing entry for `key` is replaced.
-    virtual Handle insert(std::string_view key, void *value, size_t charge,
-                          void (*deleter)(std::string_view key, void *value)) = 0;
+    virtual Handle insert(std::string_view key, void *value, size_t charge, void (*deleter)(void *value)) = 0;
 
     // Returns a handle pinning `key`, or an empty handle on a miss.
     virtual Handle get(std::string_view key) = 0;

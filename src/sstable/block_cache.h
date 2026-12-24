@@ -16,96 +16,108 @@
 
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/cache.h"
-#include "anchordb/compressor.h"
 #include "anchordb/status.h"
 #include "cache/cache_key.h"
-#include "sstable/data_block.h"
-#include <cassert>
+#include "cache/cache_wrapper.h"
+#include "util/coding.h"
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <utility>
 
 namespace ANCHORDB_NAMESPACE {
 
-class RandomAccessFileReader;
+// Fixed-width key: namespace(8B), offset(8B), table_id(8B), type(1B).
+inline constexpr size_t kBlockCacheKeySize = 3 * sizeof(uint64_t) + 1;
 
-// One decompressed and parsed -Data.adb block, stored as a cache value.  The
-// reader's views point into `bytes`, so an entry must never move or mutate after
-// construction.  It is heap-allocated and freed only through delete_entry().
-struct CachedDataBlock {
-    std::string bytes;
-    DataBlockReader *reader = nullptr;
+enum BlockType { Data = 0x0, Index = 0x1 };
+
+struct BlockCacheKey {
+    uint64_t offset;
+    uint64_t table_id;
+    BlockType type;
 };
 
-// Caches decompressed -Data.adb blocks for one table; point lookups and
-// iterators share this load path.
-//
-// The backing Cache is borrowed and must be non-null.  A zero-capacity cache is
-// usable: it retains nothing and each pin keeps the freshly loaded block alive.
-// A shared Cache may serve many BlockCaches; each instance gets a private key
-// namespace, so keys never collide.
-//
-// The cache owns each CachedDataBlock; a caller keeps one alive by holding the
-// returned pin and must not use the block after releasing it.
 class BlockCache {
   public:
-    // `cache` is borrowed and must outlive this object.
-    explicit BlockCache(Cache *cache) : cache_(cache), key_namespace_(cache) {
-        assert(cache != nullptr && "BlockCache requires a cache");
-    }
+    BlockCache(Cache *cache) : cache_(cache), key_namespace_(cache) {}
+
+    ~BlockCache() = default;
 
     BlockCache(const BlockCache &) = delete;
     BlockCache &operator=(const BlockCache &) = delete;
-    // A moved-from BlockCache is empty and gets filled by its owning reader.
-    BlockCache(BlockCache &&) = default;
-    BlockCache &operator=(BlockCache &&) = default;
 
-    bool valid() const { return cache_ != nullptr; }
+    class Handle {
+      public:
+        Handle() = default;
 
-    // Returns the parsed block at (`block_offset`, `stored_size`), decompressing
-    // with `codec` when active.  On success `*pin` keeps `*block` alive until it
-    // is released or reassigned; both outputs are null on failure.
-    Status get(RandomAccessFileReader *reader, uint64_t file_size, const Compressor &codec, uint64_t block_offset,
-               uint32_t stored_size, Cache::Handle *pin, CachedDataBlock **block) const;
+        std::string_view value() const {
+            if (!pin_) { return {}; }
+            const std::string *s = static_cast<const std::string *>(pin_.value());
+            return s != nullptr ? std::string_view{*s} : std::string_view{};
+        }
+        BlockType type() const { return type_; }
+        explicit operator bool() const { return static_cast<bool>(pin_); }
 
-    // Size of a key built by make_key().
-    static constexpr size_t kKeySize = CacheKeyNamespace::kPrefixSize + sizeof(uint64_t) + sizeof(uint32_t);
+      private:
+        friend class BlockCache;
+        explicit Handle(Cache::Handle pin, BlockType type) : pin_(std::move(pin)), type_(type) {}
+        Cache::Handle pin_;
+        BlockType type_ = BlockType::Data;
+    };
 
-    // Returns a pin if the block is already resident, or an empty handle on a
-    // miss.  Never reads or parses, so a caller can check before doing I/O.
-    Cache::Handle lookup(uint64_t block_offset, uint32_t stored_size) const {
-        char key[kKeySize];
-        encode_key(block_offset, stored_size, key);
-        return cache_->lookup(std::string_view(key, sizeof(key)));
+    Status put(const BlockCacheKey &key, std::string_view block) {
+        if (!cache_.valid()) { return Status::invalid_argument("BlockCache: no cache"); }
+
+        const std::string cache_key = make_key(key);
+        if (cache_.get(cache_key)) { return Status::ok(); }
+
+        std::string *owned = new std::string(block);
+        Cache::Handle inserted = cache_.insert(cache_key, owned, owned->size(), &BlockCache::delete_entry);
+        if (!inserted) {
+            delete owned;
+            return Status::io_error("BlockCache: failed to insert into cache");
+        }
+        return Status::ok();
     }
 
-    // Publishes `block` under `key` (which must come from make_key()) and
-    // returns a pin on that slot.  If a concurrent lookup already inserted the
-    // key, `block` is deleted and the resident entry pinned instead.
-    Cache::Handle adopt(std::string_view key, CachedDataBlock *block) const;
+    Status get(const BlockCacheKey &key, Handle *handle) {
+        if (handle == nullptr) { return Status::invalid_argument("BlockCache: null handle"); }
+        *handle = Handle();
 
-    // Builds a cache entry from an uncompressed block, as get() would after
-    // reading it.  Returns null (setting *s) when the bytes do not parse; the
-    // caller owns the result and publishes it with adopt().
-    static CachedDataBlock *make_block(std::string bytes, Status *s);
+        if (!cache_.valid()) { return Status::invalid_argument("BlockCache: no cache"); }
 
-    // This cache's key for the block at (`block_offset`, `stored_size`), sized
-    // kKeySize.
-    void make_key(uint64_t block_offset, uint32_t stored_size, char *key) const {
-        encode_key(block_offset, stored_size, key);
+        Cache::Handle pin = cache_.get(make_key(key));
+        if (!pin) { return Status::not_found("BlockCache: handle doesn't exist"); }
+
+        *handle = Handle(std::move(pin), key.type);
+        return Status::ok();
     }
+
+    Status erase(const BlockCacheKey &key) {
+        if (!cache_.valid()) { return Status::invalid_argument("BlockCache: no cache"); }
+
+        cache_.erase(make_key(key));
+        return Status::ok();
+    }
+
+    size_t size() const { return cache_.valid() ? cache_.total_charge() : 0; }
 
   private:
-    // Cache deleter for a CachedDataBlock* value.
-    static void delete_entry(std::string_view key, void *value);
+    std::string make_key(const BlockCacheKey &key) const {
+        std::string dst;
+        dst.reserve(kBlockCacheKeySize);
+        key_namespace_.append_prefix(&dst);
+        put_fixed_64(&dst, key.offset);
+        put_fixed_64(&dst, key.table_id);
+        dst.push_back(static_cast<char>(static_cast<uint8_t>(key.type)));
+        return dst;
+    }
 
-    // Frees one entry, shared by the deleter and the load path.
-    static void destroy_entry(CachedDataBlock *block);
+    static void delete_entry(void *value) { delete static_cast<std::string *>(value); }
 
-    // Builds this cache's namespaced key for one block location.
-    void encode_key(uint64_t block_offset, uint32_t stored_size, char *key) const;
-
-    Cache *cache_;
+    CacheWrapper cache_;
     CacheKeyNamespace key_namespace_;
 };
 

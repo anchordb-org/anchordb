@@ -34,7 +34,7 @@ class FilterBuilder {
 
     void add(std::string_view key);
     bool enabled() const { return enabled_; }
-    size_t size() const { return keys_.size(); }
+    size_t key_count() const { return keys_.size(); }
     std::string_view finish();
 
   private:

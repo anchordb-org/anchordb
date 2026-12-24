@@ -20,6 +20,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <string_view>
 
 namespace ANCHORDB_NAMESPACE {
@@ -42,7 +43,12 @@ IndexWriter::IndexWriter(Env *env, const std::string &filename, size_t buffer_si
             status_ = Status::invalid_argument("IndexWriter: invalid compressor");
             return;
         }
-        compressor_id_ = static_cast<CompressorType>(compressor_.id);
+        const auto compressor_type = static_cast<CompressorType>(compressor_.id);
+        if (!is_valid_compressor_type(compressor_type)) {
+            status_ = Status::invalid_argument("IndexWriter: unknown compressor id", std::to_string(compressor_.id));
+            return;
+        }
+        compressor_id_ = compressor_type;
     } else if (compressor_.compress != nullptr) {
         status_ = Status::invalid_argument("IndexWriter: invalid compressor");
         return;
@@ -73,7 +79,6 @@ void IndexWriter::add(std::string_view key, EntryType type, uint64_t timestamp, 
 
     if (!index_block_builder_.add(key, type, timestamp, data_block_offset, data_block_size, data_slot_index)) {
         if (index_block_builder_.empty()) {
-            if (index_block_builder_.sealed()) { index_block_builder_.reset(); }
             status_ = Status::invalid_argument("IndexWriter: entry too large for index block");
             return;
         }
@@ -129,7 +134,7 @@ void IndexWriter::finish() {
     std::string_view summary = summary_builder_.finish();
     std::string_view filter = filter_builder_.finish();
     if (block_count_ > std::numeric_limits<uint32_t>::max() ||
-        filter_builder_.size() > std::numeric_limits<uint32_t>::max()) {
+        filter_builder_.key_count() > std::numeric_limits<uint32_t>::max()) {
         status_ = Status::invalid_argument("IndexWriter: summary or filter too large");
         return;
     }
@@ -157,12 +162,16 @@ void IndexWriter::finish() {
     ptr = write_fixed_64(ptr, filter_offset);
     ptr = write_fixed_64(ptr, filter_size);
     ptr = write_fixed_32(ptr, static_cast<uint32_t>(block_count_));
-    ptr = write_fixed_32(ptr, static_cast<uint32_t>(filter_builder_.size()));
+    ptr = write_fixed_32(ptr, static_cast<uint32_t>(filter_builder_.key_count()));
     const uint32_t crc = mask(value(footer, static_cast<size_t>(ptr - footer)));
     ptr = write_fixed_32(ptr, crc);
 
-    status_ = index_file_->append(std::string_view(footer, static_cast<size_t>(ptr - footer)));
-    if (status_.is_ok()) { status_ = index_file_->sync(); }
+    const size_t footer_size = static_cast<size_t>(ptr - footer);
+    status_ = index_file_->append(std::string_view(footer, footer_size));
+    if (status_.is_ok()) {
+        offset_ += summary_size + filter_size + footer_size;
+        status_ = index_file_->sync();
+    }
     Status close_status = index_file_->close();
     delete index_file_;
     index_file_ = nullptr;

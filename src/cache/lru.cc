@@ -96,7 +96,7 @@ void LRUCache::unref(LruHandle *e) {
     e->refs--;
     if (e->refs == 0) {
         assert(!e->in_cache);
-        (*e->deleter)(e->key(), e->value);
+        (*e->deleter)(e->value);
         free_entry(e);
     } else if (e->in_cache && e->refs == 1) {
         in_use_.remove(KeyHash{e->key(), e->hash});

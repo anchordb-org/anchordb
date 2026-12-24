@@ -26,7 +26,7 @@
 
 namespace ANCHORDB_NAMESPACE {
 
-inline constexpr size_t kDefaultSummaryMaxKeySize = kKeyMaxSize;
+inline constexpr size_t kDefaultSummaryMaxKeySize = kDefaultMaxKeySize;
 inline constexpr size_t kSummaryTrailerSize = 2 * sizeof(uint32_t);
 
 struct SummaryEntry {

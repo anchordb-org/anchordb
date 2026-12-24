@@ -15,12 +15,20 @@
 #pragma once
 
 #include "anchordb/anchordb_namespace.h"
+#include "anchordb/compressor.h"
 #include <cstddef>
+#include <cstdint>
 
 namespace ANCHORDB_NAMESPACE {
 
 // Maximum key size accepted by an SSTable data or index block and its summary
 // entry.  Shared by both file formats so their limits stay in sync.
-inline constexpr size_t kKeyMaxSize = 16 * 1024; // 16KB
+inline constexpr size_t kDefaultMaxKeySize = 16 * 1024; // 16KB
+
+// True when `type` names a compressor this build understands.  Writers reject
+// unknown ids instead of recording them in a file header.
+inline bool is_valid_compressor_type(CompressorType type) noexcept {
+    return static_cast<uint8_t>(type) <= static_cast<uint8_t>(CompressorType::Zlib);
+}
 
 } // namespace ANCHORDB_NAMESPACE

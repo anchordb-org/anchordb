@@ -37,20 +37,24 @@ class DataWriter {
   public:
     explicit DataWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
                         int *compression_level = nullptr, size_t block_size = kDefaultDataBlockSize,
-                        size_t max_key_size = kKeyMaxSize);
+                        size_t max_key_size = kDefaultMaxKeySize);
 
     ~DataWriter() { close_data_(); }
 
     DataWriter(const DataWriter &) = delete;
     DataWriter &operator=(const DataWriter &) = delete;
 
-    void add(std::string_view key, std::string_view value);
+    void add_inline(std::string_view key, std::string_view value);
     void add_blob(std::string_view key, const BlobHandle &handle);
+    void flush();
     void finish();
 
     const Status &status() const { return status_; }
     bool finished() const { return finished_; }
     size_t block_count() const { return block_count_; }
+    uint64_t bytes_written() const { return offset_; }
+    uint64_t last_block_offset() const { return last_block_offset_; }
+    uint64_t last_block_size() const { return last_block_size_; }
 
   private:
     void flush_block_();
@@ -69,6 +73,8 @@ class DataWriter {
     DataBlockBuilder data_block_builder_;
     std::string compressed_block_;
     uint64_t offset_ = 0;
+    uint64_t last_block_offset_ = 0;
+    uint64_t last_block_size_ = 0;
     size_t block_count_ = 0;
     Status status_;
     bool finished_ = false;

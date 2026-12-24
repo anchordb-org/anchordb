@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "coding.h"
 #include "anchordb/anchordb_namespace.h"
+#include "coding.h"
 #include <cstdint>
 #include <cstring>
 
@@ -283,12 +283,9 @@ void put_varint_64(std::string *dst, uint64_t value) {
 }
 
 int varint_len(uint64_t v) {
-    int len = 1;
-    while (v >= 128) {
-        v >>= 7;
-        len++;
-    }
-    return len;
+    if (v == 0) return 1;
+    int bits = std::bit_width(v);
+    return (bits + 6) / 7;
 }
 
 const char *get_varint_32_ptr_fallback(const char *p, const char *limit, uint32_t *value) {

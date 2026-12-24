@@ -271,7 +271,7 @@ void LIRSCache::unref(LirsHandle *e) {
     e->refs--;
     if (e->refs == 0) {
         assert(!e->in_cache);
-        if (e->is_resident && e->deleter && e->value) { (*e->deleter)(e->key(), e->value); }
+        if (e->is_resident && e->deleter && e->value) { (*e->deleter)(e->value); }
         free_entry(e);
     } else if (e->in_cache && e->refs == 1) {
         flush_deferred(e);

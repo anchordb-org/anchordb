@@ -46,7 +46,7 @@ struct TrackedValue {
     TrackedValue(size_t *live, int value_id) : live_count(live), id(value_id) { ++*live; }
 
     // Plain function-pointer deleter compatible with CacheDeleter.
-    static void deleter(std::string_view /*key*/, void *raw) {
+    static void deleter(void *raw) {
         auto *v = static_cast<TrackedValue *>(raw);
         if (v->live_count != nullptr) { --*v->live_count; }
         delete v;

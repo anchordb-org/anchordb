@@ -2,8 +2,7 @@
 
 > **Work in progress.** AnchorDB is under active development and is **not**
 > ready for production use. The public API, on-disk formats, and build setup may
-> change without notice. Current readme is also stale and not synced with current codebase.
-> Consider reading the codebase for better understanding.
+> change without notice.
 
 AnchorDB is a from-scratch LSM-tree storage engine written in C++20, organized
 as a WiscKey-style key-value/blob store. It follows the LevelDB/RocksDB lineage:
@@ -14,48 +13,59 @@ compression, per-table filters, and a separate value log for large values.
 
 The storage primitives are largely implemented:
 
-- Arena-backed skiplist memtable
-- vLog-backed memtable writes and blob reads: values above `value_threshold`
-  are appended to the vLog, and `MemTable::get()` / `MemtableIterator` resolve
-  blob handles back through the `Env`
-- Write-ahead log (`src/db/wal_*`)
-- SSTable data records, index blocks, summary index, and per-table filters
-  (`src/sstable/`)
-- Table reader, table iterator, and open-table cache (`src/sstable/table*.{h,cc}`)
-- Block/table caches: LRU, LIRS, CLOCK-Pro, ARC
-- Bloom, cuckoo, and ribbon filters
-- Environment and file layers, with optional `io_uring` and `O_DIRECT`
-- Compression codecs: zstd, snappy, lz4, and zlib
+- Arena-backed skiplist memtable with timestamp/type-ordered entries
+  (`src/memtable/`)
+- Two-file SSTable format (`-data.andb` and `-index.andb`): data blocks, index
+  blocks, summary index, and per-table filters (`src/sstable/`, documented in
+  [`SSTABLE_FORMAT.md`](SSTABLE_FORMAT.md))
+- Table writer, table reader (including blob resolution through
+  `VlogReaderCache`), table iterator, and open-table cache
+  (`src/sstable/table_*.{h,cc}`, `table_cache.h`, `vlog_cache.h`)
+- vLog record encoding/decoding with per-record compression
+  (`src/sstable/vlog.h`)
+- Generic record log shared by the write-ahead log and MANIFEST
+  (`src/db/log.{h,cc}`, `wal.h`, `manifest.{h,cc}`)
+- Version metadata, `VersionEdit` encoding, MANIFEST replay and snapshots
+  (`src/db/version*`, `manifest*`, `file_metadata.h`)
+- Flush job that writes a memtable to an SSTable (`src/db/flush.{h,cc}`)
+- Cache layer: LRU, LIRS, CLOCK-Pro, and ARC replacement policies with
+  Robin Hood, linear, and Swiss hash-map backends (`src/cache/`)
+- Block cache, table cache, and vLog reader cache (`src/sstable/`)
+- Bloom, cuckoo, and ribbon filters (`src/util/filter/`)
+- Environment and file layers, with optional `io_uring` on Linux, `O_DIRECT`,
+  and Windows IOCP (`src/env/`, `src/file/`)
+- Compression codecs: zstd, snappy, lz4, and zlib (`src/util/compressor.cc`)
+- Read helpers: `EntryIterator`, `ResolvingIterator`, `PointLookup`, and a
+  forward-only `MergeScan` (`src/db/`)
 
 The layers that tie them together are still being built:
 
-- Compaction
-- SSTable blob read path (`Table` still rejects `EntryType::Blob` entries)
-- vLog garbage collection
-- Versioning / MANIFEST
-- Recovery and snapshots
-- Database layer and public `db.h`
-- Merge iterator
-- Tests and benchmarks
+- Compaction driver
+- vLog write path and garbage collection
+- Snapshots (point lookup and merge scan currently reject non-latest reads)
+- Public `db.h` and a DB facade
+- Recovery wiring for the full database lifecycle
+- Broader tests and benchmarks
 
-Blob values are readable through the memtable: when `env` and `vlog_dbname` are
-supplied, `MemTable::get()` and `MemtableIterator` resolve a `BlobHandle` by
-reading and decoding the referenced vLog record. The SSTable read path does not
-resolve blobs yet: `Table::get()` returns `not_supported` for `EntryType::Blob`
-and the table iterator surfaces an error for them. vLog garbage collection is
-not implemented. There is no test suite or benchmark target, and the API should
-be considered unstable.
+The memtable stores unresolved entries: blob entries carry an encoded
+`BlobHandle` and are not read back through the memtable. `TableReader` resolves
+blob entries by reading the referenced vLog record through `VlogReaderCache`.
+DB-level read components expect a blob resolver, but the DB write path and full
+integration are not complete yet. The API and on-disk formats should be
+considered unstable.
 
 ## Requirements
 
 - A C++20 compiler
 - CMake 3.23+
-- [vcpkg](https://github.com/microsoft/vcpkg) checked out at `$HOME/vcpkg` for
-  the bundled preset. `vcpkg.json` requests `zstd`, `snappy`, `lz4`, `zlib`, and
+- [vcpkg](https://github.com/microsoft/vcpkg) with `VCPKG_ROOT` set for the
+  bundled preset. `vcpkg.json` requests `zstd`, `snappy`, `lz4`, `zlib`, and
   `gperftools`.
-- Linux/Unix: `liburing` is **optional**. Without it the build falls back to
-  synchronous I/O.
-- `tcmalloc` (`gperftools`) is optional; without it the system allocator is used.
+- [GoogleTest](https://github.com/google/googletest) when tests are enabled
+- Linux/Unix: `liburing` is **optional** (found through pkg-config). Without it
+  the build warns and falls back to synchronous I/O.
+- Linux: `tcmalloc` (`gperftools`) is optional. Windows/macOS: `mimalloc` is
+  optional. Without them the system allocator is used.
 
 Windows builds use IOCP instead of `io_uring`/POSIX I/O.
 
@@ -63,52 +73,72 @@ Windows builds use IOCP instead of `io_uring`/POSIX I/O.
 
 ```sh
 cmake --preset default
-cmake --build build -j
+cmake --build --preset default -j
 ```
 
-The preset configures a `Debug` build in `build/` with
-`CMAKE_EXPORT_COMPILE_COMMANDS=ON`. The result is the static library
-`build/libanchordb.a`.
+The `default` preset configures a `Debug` Ninja build in `build/linux` with
+`CMAKE_EXPORT_COMPILE_COMMANDS=ON` and produces the static library
+`build/linux/libanchordb.a`. It reads the vcpkg toolchain from `$VCPKG_ROOT`; a
+different vcpkg location requires overriding `CMAKE_TOOLCHAIN_FILE`.
 
-The preset hardcodes
-`CMAKE_TOOLCHAIN_FILE=$env{HOME}/vcpkg/scripts/buildsystems/vcpkg.cmake`; a
-different vcpkg location requires overriding that cache variable.
+A `windows` preset cross-compiles for `x64-mingw-static` using
+`cmake/toolchain-windows.cmake` (tests are disabled there).
+
+### Tests
+
+`BUILD_TESTS` is enabled by default when not cross-compiling and requires
+GoogleTest. The test executable is `anchordb_tests`:
+
+```sh
+cmake --build build/linux --target anchordb_tests
+./build/linux/anchordb_tests
+# or
+ctest --test-dir build/linux
+```
+
+Current tests cover the cache layer, a few file helpers, and `AlignedBuffer`.
+Run a subset with `--gtest_filter='LruCacheTest.*'`.
 
 ### Build options
 
-| Option                       | Default | Effect                                                                      |
-| ---------------------------- | ------- | --------------------------------------------------------------------------- |
-| `ANCHORDB_USE_IO_URING`      | `ON`    | Use `io_uring` on Linux when `liburing` is found; otherwise synchronous I/O |
-| `ANCHORDB_DIRECT_IO_DEFAULT` | `ON`    | Open POSIX files with `O_DIRECT` by default                                 |
-| `ANCHORDB_USE_TCMALLOC`      | `ON`    | Link tcmalloc process-wide; falls back to the system allocator              |
+| Option         | Default             | Effect                                                                                 |
+| -------------- | ------------------- | -------------------------------------------------------------------------------------- |
+| `USE_ASYNC_IO` | `ON`                | Use `io_uring` on Linux when `liburing` is found (IOCP on Windows); otherwise sync I/O |
+| `USE_TCMALLOC` | `ON`                | Link tcmalloc process-wide on Linux; falls back to the system allocator                |
+| `USE_MIMALLOC` | `ON`                | Link mimalloc process-wide on Windows/macOS; falls back to the system allocator        |
+| `BUILD_TESTS`  | `ON` (off if cross) | Build `anchordb_tests` (requires GTest)                                                |
 
 The compression codecs are detected individually with `find_package`. If a codec
-is missing, the build still succeeds and that codec silently becomes a
-pass-through. On x86-64 the build adds `-msse4.2 -mavx2`; IPO/LTO is enabled when
-supported.
+is missing, the build still succeeds and that codec silently becomes
+unavailable (compression disabled / pass-through). On x86-64 the build adds
+`-msse4.2 -mavx2` (ARM64 adds `-march=armv8-a+crc+simd`); IPO/LTO is enabled
+when supported.
 
 ## Layout
 
 - `include/anchordb/` — public headers (`options.h`, `env.h`, `comparator.h`,
-  `compressor.h`, `filter.h`, `iterator.h`, `cache.h`, `status.h`)
+  `compressor.h`, `filter.h`, `iterator.h`, `cache.h`, `status.h`,
+  `anchordb_namespace.h`, `export.h`)
 - `src/` — implementation, grouped by subsystem:
-  - `cache/` — block/table cache policies and hash-map backends
-  - `db/` — internal key format, WAL, iterators
-  - `env/` — platform environment and POSIX I/O
-  - `file/` — file naming, readers, writers, locking, and rate limiting
-  - `memory/` — arena allocator
+  - `cache/` — LRU, LIRS, CLOCK-Pro, ARC, ring, and sharded cache wrapper
+  - `db/` — internal formats, WAL/MANIFEST logs, flush, versioning, and read helpers
+  - `env/` — platform environment and POSIX/Windows I/O
+  - `file/` — file naming, POSIX and Windows readers/writers, locking, and file utilities
+  - `memory/` — arena allocator, aligned buffers, and object pools
   - `memtable/` — skiplist and memtable table
-  - `port/` — platform and portability definitions (including Windows IOCP)
-  - `sstable/` — data records, index blocks, summary, filters, tables, and
-    table cache
-  - `util/` — coding, CRC32, hashing, compression, filters, and logging
+  - `port/` — platform and portability definitions
+  - `sstable/` — data/index blocks, summary, filters, table writer/reader,
+    caches, and vLog encoding
+  - `util/` — coding, CRC32, hashing, compression, filters, map/list containers,
+    logging, and thread pool
+- `tests/` — GoogleTest suite
 
 ## Documentation
 
-- [`SSTABLE_FORMAT.md`](SSTABLE_FORMAT.md) — binary layout of data records,
-  index blocks, summary index, and filter blocks
-- [`AGENTS.md`](AGENTS.md) — contributor and agent instructions
+- [SSTABLE_FORMAT.md](SSTABLE_FORMAT.md) — binary layout of index/data files,
+  filters, and vLog entries
+- [AGENTS.md](AGENTS.md) — contributor and agent instructions
 
 ## License
 
-Apache-2.0. See [`LICENSE`](LICENSE) for details.
+Apache-2.0. See [LICENSE](LICENSE) for details.

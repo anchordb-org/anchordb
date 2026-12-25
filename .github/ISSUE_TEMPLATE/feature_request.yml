@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new feature, API addition, or storage engine optimization
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What problem does this solve, or what performance/usability limitation are you running into?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design or Solution
+      description: Describe how you envision this working (e.g., API changes, compaction strategy, or on-disk format updates).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any alternative approaches or workarounds you've considered.

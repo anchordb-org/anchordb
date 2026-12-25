@@ -1,0 +1,57 @@
+name: Bug Report
+description: Report a crash, memory issue, data corruption, or unexpected behavior in AnchorDB
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in **AnchorDB**! If this is a security vulnerability, please follow our [Security Policy](../../SECURITY.md) instead of opening a public issue.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: A clear and concise description of what happened.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to Reproduce
+      description: Minimal C++ code snippet, workload, or CLI commands to reproduce the issue.
+      placeholder: |
+        1. Open DB with options...
+        2. Write keys...
+        3. Crash occurs on compaction...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: What you expected to happen versus what actually occurred.
+    validations:
+      required: true
+
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment Details
+      description: Please share your build and system environment.
+      value: |
+        - **OS:** (e.g., Ubuntu 24.04, macOS 15, Windows 11)
+        - **Compiler:** (e.g., GCC 13.2, Clang 18)
+        - **CMake Version:**
+        - **Build Type:** (e.g., Debug, Release, ASan/TSan)
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Stack Trace
+      description: Paste any assertion failures, sanitizer output, or stack traces here.
+      render: shell

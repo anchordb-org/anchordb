@@ -31,6 +31,7 @@
 namespace ANCHORDB_NAMESPACE {
 
 inline constexpr char kIndexMagic[4] = {'A', 'N', 'D', 'I'};
+inline constexpr size_t kIndexBlockHeaderSize = sizeof(uint8_t);
 inline constexpr uint8_t kIndexFormatVersion = 1;
 inline constexpr size_t kIndexFooterSize =
     sizeof(kIndexMagic) + 4 * sizeof(uint8_t) + 4 * sizeof(uint64_t) + 3 * sizeof(uint32_t);
@@ -38,7 +39,7 @@ inline constexpr size_t kIndexFooterSize =
 class IndexWriter {
   public:
     IndexWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
-                const Filter &filter, int *compression_level = nullptr, size_t block_size = kDefaultIndexBlockSize,
+                const Filter &filter, int compression_level = 1, size_t block_size = kDefaultIndexBlockSize,
                 size_t max_key_size = kDefaultMaxKeySize);
 
     ~IndexWriter() { close_index_(); }
@@ -48,10 +49,6 @@ class IndexWriter {
 
     void add(std::string_view key, EntryType type, uint64_t timestamp, uint64_t data_block_offset,
              uint64_t data_block_size, uint32_t data_slot_index);
-    void add(const IndexBlockEntry &entry) {
-        add(entry.key, entry.type, entry.timestamp, entry.data_block_offset, entry.data_block_size,
-            entry.data_slot_index);
-    }
     void finish();
 
     const Status &status() const { return status_; }
@@ -72,8 +69,7 @@ class IndexWriter {
     CompressorType compressor_id_ = CompressorType::None;
     FilterType filter_id_ = FilterType::None;
     Compressor compressor_;
-    int default_compression_level_ = 1;
-    int *compression_level_ = nullptr;
+    int compression_level_ = 1;
     IndexBlockBuilder index_block_builder_;
     SummaryBuilder summary_builder_;
     FilterBuilder filter_builder_;

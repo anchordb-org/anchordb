@@ -36,7 +36,7 @@ Status validate_data_file_header(std::string_view header);
 class DataWriter {
   public:
     explicit DataWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
-                        int *compression_level = nullptr, size_t block_size = kDefaultDataBlockSize,
+                        int compression_level = 1, size_t block_size = kDefaultDataBlockSize,
                         size_t max_key_size = kDefaultMaxKeySize);
 
     ~DataWriter() { close_data_(); }
@@ -57,6 +57,7 @@ class DataWriter {
     uint64_t last_block_size() const { return last_block_size_; }
 
   private:
+    template <typename AddFn> void add_(std::string_view key, AddFn &&fn);
     void flush_block_();
     void close_data_() {
         if (data_file_ == nullptr) { return; }
@@ -68,8 +69,7 @@ class DataWriter {
     WritableFile *data_file_ = nullptr;
     CompressorType compressor_id_ = CompressorType::None;
     Compressor compressor_;
-    int default_compression_level_ = 1;
-    int *compression_level_ = nullptr;
+    int compression_level_ = 1;
     DataBlockBuilder data_block_builder_;
     std::string compressed_block_;
     uint64_t offset_ = 0;

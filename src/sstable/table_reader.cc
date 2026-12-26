@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "table_reader.h"
 #include "anchordb/anchordb_namespace.h"
+#include "anchordb/compressor.h"
 #include "anchordb/status.h"
 #include "file/filename.h"
 #include "sstable/data_block.h"
@@ -21,7 +21,9 @@
 #include "sstable/index_block.h"
 #include "sstable/index_writer.h"
 #include "sstable/vlog.h"
+#include "table_reader.h"
 #include "util/coding.h"
+#include "util/compressor_registry.h"
 #include "util/crc32.h"
 #include <cassert>
 #include <cstddef>
@@ -57,10 +59,10 @@ Status read_exact(RandFile *file, uint64_t offset, size_t n, std::string *buf, s
 
 TableReader::TableReader(Env *env, const std::string &data_filename, const std::string &index_filename,
                          uint64_t table_id, BlockCache *block_cache, VlogReaderCache *vlog_cache,
-                         const Comparator &comparator, const Compressor &compressor, const Filter &filter)
+                         const Comparator &comparator, CompressorRegistry *compressor_registry, const Filter &filter)
     : env_(env), data_filename_(data_filename), index_filename_(index_filename), table_id_(table_id),
-      block_cache_(block_cache), vlog_cache_(vlog_cache), comparator_(comparator), compressor_(compressor),
-      filter_spec_(filter) {
+      block_cache_(block_cache), vlog_cache_(vlog_cache), comparator_(comparator),
+      compressor_registry_(compressor_registry), filter_spec_(filter) {
     if (comparator_.compare == nullptr) { comparator_ = new_byte_wise_comparator(); }
     if (env_ == nullptr) {
         status_ = Status::invalid_argument("TableReader: null env");
@@ -125,7 +127,7 @@ TableReader::TableReader(Env *env, const std::string &data_filename, const std::
         status_ = Status::corruption("TableReader: footer version mismatch");
         return;
     }
-    compressor_id_ = static_cast<CompressorType>(static_cast<uint8_t>(*ptr++));
+    index_compressor_id_ = static_cast<CompressorType>(static_cast<uint8_t>(*ptr++));
     filter_id_ = static_cast<FilterType>(static_cast<uint8_t>(*ptr++));
     ++ptr;
 
@@ -137,19 +139,9 @@ TableReader::TableReader(Env *env, const std::string &data_filename, const std::
     const uint32_t key_count = read_fixed_32(ptr);
     (void)read_fixed_32(ptr);
 
-    if (compressor_id_ != CompressorType::None) {
-        const auto wanted_id = static_cast<uint8_t>(compressor_id_);
-        if (compressor_.id != wanted_id || compressor_.uncompress == nullptr ||
-            compressor_.get_uncompressed_length == nullptr) {
-            compressor_ = new_compressor_by_id(wanted_id);
-        }
-        if (compressor_.id != wanted_id || compressor_.uncompress == nullptr ||
-            compressor_.get_uncompressed_length == nullptr) {
-            status_ = Status::corruption("TableReader: compressor unavailable");
-            return;
-        }
-    }
-
+    // Codec availability is checked per block from the block header; the
+    // footer id only records the configured codec and blocks may have fallen
+    // back to uncompressed storage.
     const uint64_t data_end = index_file_size_ - kIndexFooterSize;
     if (summary_offset > data_end || summary_size > data_end - summary_offset) {
         status_ = Status::corruption("TableReader: summary out of range");
@@ -242,16 +234,28 @@ Status TableReader::read_index_block_(uint64_t block_offset, uint64_t stored_siz
     std::string_view stored;
     Status s = read_exact(index_file_, block_offset, static_cast<size_t>(stored_size), &stored_buf, &stored);
     if (!s.is_ok()) { return s; }
+    if (stored.size() < kIndexBlockHeaderSize) {
+        return Status::corruption("TableReader: truncated index block header");
+    }
 
-    if (compressor_id_ == CompressorType::None) {
+    const auto block_compressor_id = static_cast<uint8_t>(stored[0]);
+    stored.remove_prefix(kIndexBlockHeaderSize);
+
+    if (block_compressor_id == static_cast<uint8_t>(CompressorType::None)) {
         scratch->assign(stored.data(), stored.size());
     } else {
+        Compressor codec;
+        if (compressor_registry_ != nullptr) { codec = compressor_registry_->find(block_compressor_id); }
+        if (codec.id != block_compressor_id || codec.uncompress == nullptr ||
+            codec.get_uncompressed_length == nullptr) {
+            return Status::corruption("TableReader: index compressor unavailable", std::to_string(block_compressor_id));
+        }
         size_t uncompressed_size = 0;
-        if (!compressor_.get_uncompressed_length(stored.data(), stored.size(), &uncompressed_size)) {
+        if (!codec.get_uncompressed_length(stored.data(), stored.size(), &uncompressed_size)) {
             return Status::corruption("TableReader: bad compressed index block length");
         }
         scratch->resize(uncompressed_size);
-        if (uncompressed_size != 0 && !compressor_.uncompress(stored.data(), stored.size(), scratch->data())) {
+        if (uncompressed_size != 0 && !codec.uncompress(stored.data(), stored.size(), scratch->data())) {
             return Status::corruption("TableReader: index block decompression failed");
         }
     }
@@ -282,7 +286,7 @@ Status TableReader::read_data_block_(const IndexBlockEntry &entry, BlockCache::H
         read_exact(data_file_, entry.data_block_offset, static_cast<size_t>(entry.data_block_size), &frame_buf, &frame);
     if (!s.is_ok()) { return s; }
 
-    const auto codec_id = static_cast<uint8_t>(frame[0]);
+    const uint8_t codec_id = static_cast<uint8_t>(frame[0]);
     const uint64_t uncompressed_size = decode_fixed_64(frame.data() + 4);
     const uint64_t stored_body_size = decode_fixed_64(frame.data() + 12);
     if (stored_body_size != frame.size() - kDataBlockHeaderSize) {
@@ -290,27 +294,28 @@ Status TableReader::read_data_block_(const IndexBlockEntry &entry, BlockCache::H
     }
     if (uncompressed_size > kMaxDataBlockSize) { return Status::corruption("TableReader: data block too large"); }
 
-    const char *body = frame.data() + kDataBlockHeaderSize;
-    const size_t body_size = static_cast<size_t>(stored_body_size);
+    const char *stored = frame.data() + kDataBlockHeaderSize;
+    const size_t stored_size = static_cast<size_t>(stored_body_size);
     if (codec_id == 0) {
         if (stored_body_size != uncompressed_size) {
             return Status::corruption("TableReader: data block length mismatch");
         }
-        scratch->assign(body, body_size);
+        scratch->assign(stored, stored_size);
     } else {
-        Compressor codec = new_compressor_by_id(codec_id);
+        Compressor codec;
+        if (compressor_registry_ != nullptr) { codec = compressor_registry_->find(codec_id); }
         if (codec.id != codec_id || codec.uncompress == nullptr || codec.get_uncompressed_length == nullptr) {
             return Status::corruption("TableReader: data compressor unavailable", std::to_string(codec_id));
         }
         size_t reported_size = 0;
-        if (!codec.get_uncompressed_length(body, body_size, &reported_size)) {
+        if (!codec.get_uncompressed_length(stored, stored_size, &reported_size)) {
             return Status::corruption("TableReader: bad compressed data block");
         }
         if (reported_size != uncompressed_size) {
             return Status::corruption("TableReader: data block length mismatch");
         }
         scratch->resize(static_cast<size_t>(uncompressed_size));
-        if (uncompressed_size != 0 && !codec.uncompress(body, body_size, scratch->data())) {
+        if (uncompressed_size != 0 && !codec.uncompress(stored, stored_size, scratch->data())) {
             return Status::corruption("TableReader: data block decompression failed");
         }
     }
@@ -370,7 +375,7 @@ Status TableReader::read_blob_(const IndexBlockEntry &entry, const BlobHandle &h
     if (view.data() != record.data()) { record.assign(view.data(), view.size()); }
 
     ParsedVlogEntry parsed;
-    s = parse_vlog(record, Compressor{}, &parsed);
+    s = parse_vlog(record, compressor_registry_, &parsed);
     if (!s.is_ok()) { return s; }
     if (parsed.key != entry.key) { return Status::corruption("TableReader: vlog record key mismatch"); }
     if (parsed.timestamp != entry.timestamp) {

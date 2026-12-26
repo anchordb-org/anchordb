@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "index_reader.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/status.h"
+#include "index_reader.h"
 #include "sstable/index_block.h"
 #include "sstable/index_writer.h"
 #include "util/coding.h"
+#include "util/compressor_registry.h"
 #include "util/crc32.h"
 #include <cassert>
 #include <cstddef>
@@ -51,8 +52,8 @@ Status read_exact(RandFile *file, uint64_t offset, size_t n, std::string *buf, s
 } // namespace
 
 IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator &comparator,
-                         const Compressor &compressor, const Filter &filter)
-    : comparator_(comparator), compressor_(compressor) {
+                         CompressorRegistry *compressor_registry, const Filter &filter)
+    : comparator_(comparator), compressor_registry_(compressor_registry) {
     if (comparator_.compare == nullptr) { comparator_ = new_byte_wise_comparator(); }
     if (env == nullptr) {
         status_ = Status::invalid_argument("IndexReader: null env");
@@ -104,19 +105,9 @@ IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator
     const uint32_t key_count = read_fixed_32(ptr);
     (void)read_fixed_32(ptr);
 
-    if (compressor_id_ != CompressorType::None) {
-        const auto wanted_id = static_cast<uint8_t>(compressor_id_);
-        if (compressor_.id != wanted_id || compressor_.uncompress == nullptr ||
-            compressor_.get_uncompressed_length == nullptr) {
-            compressor_ = new_compressor_by_id(wanted_id);
-        }
-        if (compressor_.id != wanted_id || compressor_.uncompress == nullptr ||
-            compressor_.get_uncompressed_length == nullptr) {
-            status_ = Status::corruption("IndexReader: compressor unavailable");
-            return;
-        }
-    }
-
+    // Codec availability is checked per block from the block header; the
+    // footer id only records the configured codec and blocks may have fallen
+    // back to uncompressed storage.
     const uint64_t data_end = file_size - kIndexFooterSize;
     if (summary_offset > data_end || summary_size > data_end - summary_offset) {
         status_ = Status::corruption("IndexReader: summary out of range");
@@ -192,18 +183,30 @@ Status IndexReader::read_block_(size_t block_index, std::string *stored_buf, std
     std::string_view stored;
     Status s = read_exact(index_file_, entry.block_offset, static_cast<size_t>(entry.stored_size), stored_buf, &stored);
     if (!s.is_ok()) { return s; }
+    if (stored.size() < kIndexBlockHeaderSize) {
+        return Status::corruption("IndexReader: truncated index block header");
+    }
 
-    if (compressor_id_ == CompressorType::None) {
+    const auto block_compressor_id = static_cast<uint8_t>(stored[0]);
+    stored.remove_prefix(kIndexBlockHeaderSize);
+
+    if (block_compressor_id == static_cast<uint8_t>(CompressorType::None)) {
         *out = stored;
         return Status::ok();
     }
 
+    Compressor codec;
+    if (compressor_registry_ != nullptr) { codec = compressor_registry_->find(block_compressor_id); }
+    if (codec.id != block_compressor_id || codec.uncompress == nullptr || codec.get_uncompressed_length == nullptr) {
+        return Status::corruption("IndexReader: compressor unavailable", std::to_string(block_compressor_id));
+    }
+
     size_t uncompressed_size = 0;
-    if (!compressor_.get_uncompressed_length(stored.data(), stored.size(), &uncompressed_size)) {
+    if (!codec.get_uncompressed_length(stored.data(), stored.size(), &uncompressed_size)) {
         return Status::corruption("IndexReader: bad compressed index block length");
     }
     plain_buf->resize(uncompressed_size);
-    if (uncompressed_size != 0 && !compressor_.uncompress(stored.data(), stored.size(), plain_buf->data())) {
+    if (uncompressed_size != 0 && !codec.uncompress(stored.data(), stored.size(), plain_buf->data())) {
         return Status::corruption("IndexReader: index block decompression failed");
     }
     *out = std::string_view(plain_buf->data(), uncompressed_size);

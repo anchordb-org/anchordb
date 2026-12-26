@@ -41,8 +41,8 @@ struct ANCHORDB_EXPORT Compressor {
     uint8_t id = 0;
 
     // Compresses `length` bytes at `input` into an existing `*output` string,
-    // using `level` as the codec-specific compression level.  Returns false on
-    // failure.
+    // using `level` as the codec-specific compression level.
+    // Those which algorithms don't support level should ignore `level`
     bool (*compress)(const char *input, size_t length, std::string *output, int *level) = nullptr;
 
     // Decompresses `length` bytes at `input` into `output`, which must be large

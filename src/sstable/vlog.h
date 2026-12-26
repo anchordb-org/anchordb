@@ -19,6 +19,7 @@
 #include "anchordb/status.h"
 #include "db/db_format.h"
 #include "util/coding.h"
+#include "util/compressor_registry.h"
 #include "util/crc32.h"
 #include <cstddef>
 #include <cstdint>
@@ -89,7 +90,7 @@ inline Status encode_vlog(std::string_view key, std::string_view value_bytes, En
     return Status::ok();
 }
 
-inline Status parse_vlog(std::string_view src, const Compressor &compressor, ParsedVlogEntry *entry) {
+inline Status parse_vlog(std::string_view src, const CompressorRegistry *compressor_registry, ParsedVlogEntry *entry) {
     if (entry == nullptr) { return Status::invalid_argument("parse_vlog: null output"); }
     if (src.size() < kVlogEntryMinSize) {
         return Status::corruption("parse_vlog: vlog entry truncated: shorter than header", std::to_string(src.size()));
@@ -138,25 +139,21 @@ inline Status parse_vlog(std::string_view src, const Compressor &compressor, Par
     if (compressor_id == 0) {
         parsed.value.assign(stored_value.data(), stored_value.size());
     } else {
-        Compressor resolved;
-        const Compressor *codec = &compressor;
-        if (compressor.id != compressor_id) {
-            resolved = new_compressor_by_id(compressor_id);
-            codec = &resolved;
-        }
-        if (codec->id != compressor_id || codec->uncompress == nullptr || codec->get_uncompressed_length == nullptr) {
+        Compressor codec;
+        if (compressor_registry != nullptr) { codec = compressor_registry->find(compressor_id); }
+        if (codec.id != compressor_id || codec.uncompress == nullptr || codec.get_uncompressed_length == nullptr) {
             return Status::corruption("parse_vlog: vlog entry unsupported compression codec",
                                       std::to_string(compressor_id));
         }
 
         size_t uncompressed_size = 0;
-        if (!codec->get_uncompressed_length(stored_value.data(), stored_value.size(), &uncompressed_size)) {
+        if (!codec.get_uncompressed_length(stored_value.data(), stored_value.size(), &uncompressed_size)) {
             return Status::corruption("parse_vlog: vlog entry invalid compressed value");
         }
 
         parsed.value.resize(uncompressed_size);
         if (uncompressed_size != 0 &&
-            !codec->uncompress(stored_value.data(), stored_value.size(), parsed.value.data())) {
+            !codec.uncompress(stored_value.data(), stored_value.size(), parsed.value.data())) {
             return Status::corruption("parse_vlog: vlog entry decompression failed");
         }
     }

@@ -41,11 +41,13 @@ struct TableReaderEntry {
     std::string value;
 };
 
+class CompressorRegistry;
+
 class TableReader {
   public:
     TableReader(Env *env, const std::string &data_filename, const std::string &index_filename, uint64_t table_id,
                 BlockCache *block_cache, VlogReaderCache *vlog_cache, const Comparator &comparator = Comparator{},
-                const Compressor &compressor = Compressor{}, const Filter &filter = Filter{});
+                CompressorRegistry *compressor_registry = nullptr, const Filter &filter = Filter{});
 
     ~TableReader();
 
@@ -82,8 +84,8 @@ class TableReader {
     VlogReaderCache *vlog_cache_ = nullptr;
 
     Comparator comparator_;
-    Compressor compressor_;
-    CompressorType compressor_id_ = CompressorType::None;
+    CompressorRegistry *compressor_registry_ = nullptr;
+    CompressorType index_compressor_id_ = CompressorType::None;
     Filter filter_spec_;
     FilterType filter_id_ = FilterType::None;
 

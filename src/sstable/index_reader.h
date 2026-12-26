@@ -30,11 +30,12 @@
 namespace ANCHORDB_NAMESPACE {
 
 class IndexReaderIterator;
+class CompressorRegistry;
 
 class IndexReader {
   public:
     IndexReader(Env *env, const std::string &filename, const Comparator &comparator = Comparator{},
-                const Compressor &compressor = Compressor{}, const Filter &filter = Filter{});
+                CompressorRegistry *compressor_registry = nullptr, const Filter &filter = Filter{});
 
     ~IndexReader() {
         delete summary_;
@@ -62,7 +63,7 @@ class IndexReader {
 
     RandFile *index_file_ = nullptr;
     Comparator comparator_;
-    Compressor compressor_;
+    CompressorRegistry *compressor_registry_ = nullptr;
     CompressorType compressor_id_ = CompressorType::None;
     FilterType filter_id_ = FilterType::None;
     std::string summary_buffer_;

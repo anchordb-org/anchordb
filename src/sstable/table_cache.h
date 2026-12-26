@@ -28,6 +28,7 @@
 #include "sstable/table_reader.h"
 #include "sstable/vlog_cache.h"
 #include "util/coding.h"
+#include "util/compressor_registry.h"
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -38,10 +39,10 @@ namespace ANCHORDB_NAMESPACE {
 
 class TableCache {
   public:
-    TableCache(Env *env, std::string db_dir, const Comparator &comparator, const Compressor &compressor,
+    TableCache(Env *env, std::string db_dir, const Comparator &comparator, CompressorRegistry *compressor_registry,
                const Filter &filter, BlockCache *block_cache, VlogReaderCache *vlog_cache, Cache *cache)
-        : env_(env), db_dir_(std::move(db_dir)), comparator_(comparator), compressor_(compressor), filter_(filter),
-          block_cache_(block_cache), vlog_cache_(vlog_cache), cache_(cache), key_namespace_(cache) {}
+        : env_(env), db_dir_(std::move(db_dir)), comparator_(comparator), compressor_registry_(compressor_registry),
+          filter_(filter), block_cache_(block_cache), vlog_cache_(vlog_cache), cache_(cache), key_namespace_(cache) {}
 
     ~TableCache() = default;
 
@@ -82,7 +83,7 @@ class TableCache {
 
         TableReader *reader = new TableReader(env_, table_data_filename(db_dir_, table_number),
                                               table_index_filename(db_dir_, table_number), table_number, block_cache_,
-                                              vlog_cache_, comparator_, compressor_, filter_);
+                                              vlog_cache_, comparator_, compressor_registry_, filter_);
         if (!reader->valid()) {
             const Status s = reader->status();
             delete reader;
@@ -121,7 +122,7 @@ class TableCache {
     Env *env_ = nullptr;
     std::string db_dir_;
     Comparator comparator_;
-    Compressor compressor_;
+    CompressorRegistry *compressor_registry_ = nullptr;
     Filter filter_;
     BlockCache *block_cache_ = nullptr;
     VlogReaderCache *vlog_cache_ = nullptr;

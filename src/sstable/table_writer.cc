@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "table_writer.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/status.h"
 #include "sstable/data_writer.h"
 #include "sstable/index_writer.h"
+#include "table_writer.h"
+#include <cstddef>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -24,11 +25,12 @@
 namespace ANCHORDB_NAMESPACE {
 
 TableWriter::TableWriter(Env *env, const std::string &data_filename, const std::string &index_filename,
-                         const Comparator &comparator, const Compressor &compressor, const Compressor &data_compressor,
-                         const Filter &filter, int compression_level, int data_compression_level, size_t block_size,
-                         size_t data_block_size, size_t max_key_size, size_t buffer_size)
+                         const Comparator &comparator, const Compressor &index_compressor,
+                         const Compressor &data_compressor, const Filter &filter, int index_compression_level,
+                         int data_compression_level, size_t index_block_size, size_t data_block_size,
+                         size_t max_key_size, size_t index_buffer_size, size_t data_buffer_size)
     : comparator_(comparator), env_(env), data_filename_(data_filename), index_filename_(index_filename),
-      compression_level_(compression_level), data_compression_level_(data_compression_level) {
+      index_compression_level_(index_compression_level), data_compression_level_(data_compression_level) {
     if (comparator_.compare == nullptr) { comparator_ = new_byte_wise_comparator(); }
     if (env_ == nullptr) {
         status_ = Status::invalid_argument("TableWriter: null env");
@@ -39,7 +41,7 @@ TableWriter::TableWriter(Env *env, const std::string &data_filename, const std::
         return;
     }
 
-    data_writer_ = new DataWriter(env_, data_filename_, buffer_size, data_compressor, &data_compression_level_,
+    data_writer_ = new DataWriter(env_, data_filename_, data_buffer_size, data_compressor, data_compression_level_,
                                   data_block_size, max_key_size);
     if (!data_writer_->status().is_ok()) {
         status_ = data_writer_->status();
@@ -49,8 +51,8 @@ TableWriter::TableWriter(Env *env, const std::string &data_filename, const std::
     }
     data_created_ = true;
 
-    index_writer_ = new IndexWriter(env_, index_filename_, buffer_size, compressor, filter, &compression_level_,
-                                    block_size, max_key_size);
+    index_writer_ = new IndexWriter(env_, index_filename_, index_buffer_size, index_compressor, filter,
+                                    index_compression_level_, index_block_size, max_key_size);
     if (!index_writer_->status().is_ok()) {
         status_ = index_writer_->status();
         delete index_writer_;

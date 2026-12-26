@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#include "index_writer.h"
 #include "anchordb/anchordb_namespace.h"
+#include "index_writer.h"
 #include "util/coding.h"
 #include "util/crc32.h"
 #include <cstddef>
@@ -26,7 +26,7 @@
 namespace ANCHORDB_NAMESPACE {
 
 IndexWriter::IndexWriter(Env *env, const std::string &filename, size_t buffer_size, const Compressor &compressor,
-                         const Filter &filter, int *compression_level, size_t block_size, size_t max_key_size)
+                         const Filter &filter, int compression_level, size_t block_size, size_t max_key_size)
     : compressor_(compressor), compression_level_(compression_level), index_block_builder_(block_size, max_key_size),
       summary_builder_(max_key_size), filter_builder_(filter) {
     if (env == nullptr) {
@@ -100,24 +100,33 @@ void IndexWriter::add(std::string_view key, EntryType type, uint64_t timestamp, 
 void IndexWriter::flush_block_() {
     std::string_view block = index_block_builder_.finish();
     std::string_view stored = block;
+    CompressorType block_compressor_id = CompressorType::None;
     if (compressor_id_ != CompressorType::None) {
-        int *level = compression_level_ != nullptr ? compression_level_ : &default_compression_level_;
-        if (!compressor_.compress(block.data(), block.size(), &compressed_block_, level)) {
+        if (!compressor_.compress(block.data(), block.size(), &compressed_block_, &compression_level_)) {
             status_ = Status::io_error("IndexWriter: block compression failed");
             return;
         }
-        stored = compressed_block_;
+        // Only store compressed bytes when they actually shrink the block;
+        // otherwise fall back to the uncompressed body.
+        if (compressed_block_.size() < block.size()) {
+            stored = compressed_block_;
+            block_compressor_id = compressor_id_;
+        }
     }
 
-    if (!summary_builder_.add(index_block_builder_.last_key(), offset_, stored.size())) {
+    const size_t frame_size = kIndexBlockHeaderSize + stored.size();
+    if (!summary_builder_.add(index_block_builder_.last_key(), offset_, frame_size)) {
         status_ = Status::invalid_argument("IndexWriter: separator key too large for summary");
         return;
     }
 
-    status_ = index_file_->append(stored);
+    char header[kIndexBlockHeaderSize];
+    header[0] = static_cast<char>(static_cast<uint8_t>(block_compressor_id));
+    status_ = index_file_->append(std::string_view(header, kIndexBlockHeaderSize));
+    if (status_.is_ok()) { status_ = index_file_->append(stored); }
     if (!status_.is_ok()) { return; }
 
-    offset_ += stored.size();
+    offset_ += frame_size;
     ++block_count_;
     compressed_block_.clear();
     index_block_builder_.reset();

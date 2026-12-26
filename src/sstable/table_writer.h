@@ -37,11 +37,11 @@ namespace ANCHORDB_NAMESPACE {
 class TableWriter {
   public:
     TableWriter(Env *env, const std::string &data_filename, const std::string &index_filename,
-                const Comparator &comparator = Comparator{}, const Compressor &compressor = Compressor{},
+                const Comparator &comparator = Comparator{}, const Compressor &index_compressor = Compressor{},
                 const Compressor &data_compressor = Compressor{}, const Filter &filter = Filter{},
-                int compression_level = 1, int data_compression_level = 1, size_t block_size = kDefaultIndexBlockSize,
-                size_t data_block_size = kDefaultDataBlockSize, size_t max_key_size = kDefaultMaxKeySize,
-                size_t buffer_size = 0);
+                int index_compression_level = 1, int data_compression_level = 1,
+                size_t index_block_size = kDefaultIndexBlockSize, size_t data_block_size = kDefaultDataBlockSize,
+                size_t max_key_size = kDefaultMaxKeySize, size_t index_buffer_size = 0, size_t data_buffer_size = 0);
 
     ~TableWriter();
 
@@ -92,7 +92,7 @@ class TableWriter {
     Env *env_ = nullptr;
     std::string data_filename_;
     std::string index_filename_;
-    int compression_level_ = 1;
+    int index_compression_level_ = 1;
     int data_compression_level_ = 1;
     DataWriter *data_writer_ = nullptr;
     IndexWriter *index_writer_ = nullptr;

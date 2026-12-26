@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#include "index_reader.h"
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/status.h"
-#include "index_reader.h"
 #include "sstable/index_block.h"
 #include "sstable/index_writer.h"
 #include "util/coding.h"
@@ -52,8 +52,10 @@ Status read_exact(RandFile *file, uint64_t offset, size_t n, std::string *buf, s
 } // namespace
 
 IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator &comparator,
-                         CompressorRegistry *compressor_registry, const Filter &filter)
-    : comparator_(comparator), compressor_registry_(compressor_registry) {
+                         CompressorRegistry *compressor_registry, const Filter &filter, BlockCache *block_cache,
+                         uint64_t table_id, BatchReader *batch_reader)
+    : comparator_(comparator), compressor_registry_(compressor_registry), block_cache_(block_cache),
+      table_id_(table_id), batch_reader_(batch_reader) {
     if (comparator_.compare == nullptr) { comparator_ = new_byte_wise_comparator(); }
     if (env == nullptr) {
         status_ = Status::invalid_argument("IndexReader: null env");
@@ -168,21 +170,21 @@ IndexReader::IndexReader(Env *env, const std::string &filename, const Comparator
     status_ = Status::ok();
 }
 
-Status IndexReader::read_block_(size_t block_index, std::string *stored_buf, std::string *plain_buf,
-                                std::string_view *out) const {
-    *out = std::string_view();
-    if (!valid_ || summary_ == nullptr || block_index >= summary_->size()) {
-        return Status::invalid_argument("IndexReader: block index out of range");
-    }
+IndexReader::~IndexReader() {
+    abort_lookup();
+    delete summary_;
+    delete filter_;
+    delete index_file_;
+}
 
-    const SummaryEntry entry = summary_->entry(block_index);
-    if (entry.stored_size > std::numeric_limits<size_t>::max()) {
-        return Status::corruption("IndexReader: index block too large");
-    }
+void IndexReader::abort_lookup() {
+    if (lookup_state_ == LookupState::Pending && batch_reader_ != nullptr) { (void)batch_reader_->wait(); }
+    reset_lookup_();
+}
 
-    std::string_view stored;
-    Status s = read_exact(index_file_, entry.block_offset, static_cast<size_t>(entry.stored_size), stored_buf, &stored);
-    if (!s.is_ok()) { return s; }
+bool IndexReader::lookup_completed() const { return lookup_state_ != LookupState::Pending || lookup_done_; }
+
+Status IndexReader::decode_block_(std::string_view stored, std::string *plain) const {
     if (stored.size() < kIndexBlockHeaderSize) {
         return Status::corruption("IndexReader: truncated index block header");
     }
@@ -191,7 +193,7 @@ Status IndexReader::read_block_(size_t block_index, std::string *stored_buf, std
     stored.remove_prefix(kIndexBlockHeaderSize);
 
     if (block_compressor_id == static_cast<uint8_t>(CompressorType::None)) {
-        *out = stored;
+        plain->assign(stored.data(), stored.size());
         return Status::ok();
     }
 
@@ -205,11 +207,198 @@ Status IndexReader::read_block_(size_t block_index, std::string *stored_buf, std
     if (!codec.get_uncompressed_length(stored.data(), stored.size(), &uncompressed_size)) {
         return Status::corruption("IndexReader: bad compressed index block length");
     }
-    plain_buf->resize(uncompressed_size);
-    if (uncompressed_size != 0 && !codec.uncompress(stored.data(), stored.size(), plain_buf->data())) {
+    plain->resize(uncompressed_size);
+    if (uncompressed_size != 0 && !codec.uncompress(stored.data(), stored.size(), plain->data())) {
         return Status::corruption("IndexReader: index block decompression failed");
     }
-    *out = std::string_view(plain_buf->data(), uncompressed_size);
+    return Status::ok();
+}
+
+bool IndexReader::cache_lookup_(uint64_t offset, BlockCache::Handle *handle) const {
+    if (block_cache_ == nullptr) { return false; }
+    const BlockCacheKey key{offset, table_id_, BlockType::Index};
+    return block_cache_->get(key, handle).is_ok();
+}
+
+void IndexReader::cache_store_(uint64_t offset, std::string_view block) const {
+    if (block_cache_ == nullptr) { return; }
+    const BlockCacheKey key{offset, table_id_, BlockType::Index};
+    (void)block_cache_->put(key, block);
+}
+
+void IndexReader::reset_lookup_() {
+    lookup_state_ = LookupState::Idle;
+    lookup_offset_ = 0;
+    lookup_size_ = 0;
+    lookup_raw_.clear();
+    lookup_plain_.clear();
+    lookup_op_status_ = Status::ok();
+    lookup_bytes_read_ = 0;
+    lookup_done_ = false;
+    lookup_pin_ = BlockCache::Handle();
+}
+
+size_t IndexReader::summary_lower_bound(std::string_view key) const {
+    if (!valid_ || summary_ == nullptr || summary_->empty()) { return 0; }
+    return summary_->lower_bound(key);
+}
+
+SummaryEntry IndexReader::summary_entry(size_t block_index) const {
+    if (!valid_ || summary_ == nullptr || block_index >= summary_->size()) { return SummaryEntry(); }
+    return summary_->entry(block_index);
+}
+
+Status IndexReader::read_block(size_t block_index, BlockCache::Handle *pin, std::string *scratch,
+                               std::string_view *out) const {
+    *out = std::string_view();
+    if (!valid_ || summary_ == nullptr || block_index >= summary_->size()) {
+        return Status::invalid_argument("IndexReader: block index out of range");
+    }
+    if (pin == nullptr || scratch == nullptr) { return Status::invalid_argument("IndexReader: null block output"); }
+    *pin = BlockCache::Handle();
+
+    const SummaryEntry entry = summary_->entry(block_index);
+    if (cache_lookup_(entry.block_offset, pin)) {
+        *out = pin->value();
+        return Status::ok();
+    }
+    if (entry.stored_size > std::numeric_limits<size_t>::max()) {
+        return Status::corruption("IndexReader: index block too large");
+    }
+
+    std::string stored_buf;
+    std::string_view stored;
+    Status s =
+        read_exact(index_file_, entry.block_offset, static_cast<size_t>(entry.stored_size), &stored_buf, &stored);
+    if (!s.is_ok()) { return s; }
+    s = decode_block_(stored, scratch);
+    if (!s.is_ok()) { return s; }
+
+    cache_store_(entry.block_offset, *scratch);
+    *out = std::string_view(scratch->data(), scratch->size());
+    return Status::ok();
+}
+
+Status IndexReader::lookup(std::string_view key, IndexBlockEntry *entry) const {
+    if (entry == nullptr) { return Status::invalid_argument("IndexReader::lookup: null result"); }
+    *entry = IndexBlockEntry();
+    if (!valid_) { return status_.is_ok() ? Status::corruption("IndexReader: invalid index") : status_; }
+    if (!key_may_match(key) || summary_ == nullptr || summary_->empty()) {
+        return Status::not_found("IndexReader: key not found");
+    }
+
+    const size_t block_index = summary_->lower_bound(key);
+    if (block_index >= summary_->size()) { return Status::not_found("IndexReader: key not found"); }
+
+    BlockCache::Handle pin;
+    std::string scratch;
+    std::string_view body;
+    Status s = read_block(block_index, &pin, &scratch, &body);
+    if (!s.is_ok()) { return s; }
+
+    IndexBlockReader block(body);
+    if (!block.valid()) { return Status::corruption("IndexReader: invalid index block"); }
+    const size_t slot = block.lower_bound(key, comparator_);
+    if (slot >= block.size()) { return Status::not_found("IndexReader: key not found"); }
+
+    IndexBlockEntry found = block.entry(slot);
+    if (comparator_.compare(found.key, key) != 0) { return Status::not_found("IndexReader: key not found"); }
+    found.key = key;
+    *entry = found;
+    return Status::ok();
+}
+
+Status IndexReader::prepare_lookup(std::string_view key) {
+    if (lookup_state_ != LookupState::Idle) {
+        return Status::invalid_argument("IndexReader: lookup already in progress");
+    }
+    reset_lookup_();
+    if (!valid_) { return status_.is_ok() ? Status::corruption("IndexReader: invalid index") : status_; }
+    if (batch_reader_ == nullptr) { return Status::invalid_argument("IndexReader: no batch reader"); }
+    if (!key_may_match(key) || summary_ == nullptr || summary_->empty()) {
+        return Status::not_found("IndexReader: key not found");
+    }
+
+    const size_t block_index = summary_->lower_bound(key);
+    if (block_index >= summary_->size()) { return Status::not_found("IndexReader: key not found"); }
+
+    const SummaryEntry entry = summary_->entry(block_index);
+    lookup_offset_ = entry.block_offset;
+    lookup_size_ = entry.stored_size;
+    if (cache_lookup_(entry.block_offset, &lookup_pin_)) {
+        lookup_state_ = LookupState::Ready;
+        return Status::ok();
+    }
+    if (entry.stored_size > std::numeric_limits<size_t>::max()) {
+        return Status::corruption("IndexReader: index block too large");
+    }
+
+    lookup_raw_.resize(static_cast<size_t>(entry.stored_size));
+    ReadOp op;
+    op.file = index_file_->handle();
+    op.offset = entry.block_offset;
+    op.size = lookup_raw_.size();
+    op.dst = lookup_raw_.data();
+    op.status = &lookup_op_status_;
+    op.bytes_read = &lookup_bytes_read_;
+    op.done = &lookup_done_;
+    if (!batch_reader_->add(op)) {
+        reset_lookup_();
+        return Status::invalid_argument("IndexReader: batch reader busy");
+    }
+    lookup_state_ = LookupState::Pending;
+    return Status::ok();
+}
+
+Status IndexReader::resolve_lookup(std::string_view key, IndexBlockEntry *entry) {
+    if (entry == nullptr) { return Status::invalid_argument("IndexReader::resolve_lookup: null result"); }
+    *entry = IndexBlockEntry();
+    if (lookup_state_ != LookupState::Ready && lookup_state_ != LookupState::Pending) {
+        return Status::invalid_argument("IndexReader: no lookup prepared");
+    }
+
+    std::string_view body;
+    if (lookup_state_ == LookupState::Pending) {
+        if (!lookup_done_) { return Status::invalid_argument("IndexReader: index read not completed"); }
+        if (!lookup_op_status_.is_ok()) {
+            const Status s = lookup_op_status_;
+            reset_lookup_();
+            return s;
+        }
+        if (lookup_bytes_read_ != lookup_raw_.size()) {
+            const Status s = Status::corruption("IndexReader: short read", std::to_string(lookup_bytes_read_));
+            reset_lookup_();
+            return s;
+        }
+        Status s = decode_block_(lookup_raw_, &lookup_plain_);
+        if (!s.is_ok()) {
+            reset_lookup_();
+            return s;
+        }
+        cache_store_(lookup_offset_, lookup_plain_);
+        body = lookup_plain_;
+    } else {
+        body = lookup_pin_.value();
+    }
+
+    IndexBlockReader block(body);
+    if (!block.valid()) {
+        reset_lookup_();
+        return Status::corruption("IndexReader: invalid index block");
+    }
+    const size_t slot = block.lower_bound(key, comparator_);
+    if (slot >= block.size()) {
+        reset_lookup_();
+        return Status::not_found("IndexReader: key not found");
+    }
+    IndexBlockEntry found = block.entry(slot);
+    if (comparator_.compare(found.key, key) != 0) {
+        reset_lookup_();
+        return Status::not_found("IndexReader: key not found");
+    }
+    found.key = key;
+    *entry = found;
+    reset_lookup_();
     return Status::ok();
 }
 
@@ -292,12 +481,13 @@ class IndexReaderIterator : public Iterator {
         block_iter_ = nullptr;
         delete block_reader_;
         block_reader_ = nullptr;
+        pin_ = BlockCache::Handle();
     }
 
     bool load_block_(size_t block_index) {
         invalidate_();
         std::string_view block;
-        status_ = reader_->read_block_(block_index, &stored_buf_, &plain_buf_, &block);
+        status_ = reader_->read_block(block_index, &pin_, &plain_buf_, &block);
         if (!status_.is_ok()) { return false; }
 
         block_reader_ = new IndexBlockReader(block);
@@ -315,8 +505,8 @@ class IndexReaderIterator : public Iterator {
     const IndexReader *reader_;
     Comparator comparator_;
     size_t block_index_ = 0;
-    std::string stored_buf_;
     std::string plain_buf_;
+    BlockCache::Handle pin_;
     IndexBlockReader *block_reader_ = nullptr;
     Iterator *block_iter_ = nullptr;
     Status status_;

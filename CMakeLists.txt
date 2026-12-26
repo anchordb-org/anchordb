@@ -120,6 +120,8 @@ target_sources(anchordb
         src/port/stdcxx.h
         src/sstable/data_block.h
         src/sstable/data_block.cc
+        src/sstable/data_reader.h
+        src/sstable/data_reader.cc
         src/sstable/block_cache.h
         src/sstable/data_writer.h
         src/sstable/data_writer.cc

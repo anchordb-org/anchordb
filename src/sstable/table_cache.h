@@ -17,7 +17,6 @@
 #include "anchordb/anchordb_namespace.h"
 #include "anchordb/cache.h"
 #include "anchordb/comparator.h"
-#include "anchordb/compressor.h"
 #include "anchordb/env.h"
 #include "anchordb/filter.h"
 #include "anchordb/status.h"
@@ -40,9 +39,11 @@ namespace ANCHORDB_NAMESPACE {
 class TableCache {
   public:
     TableCache(Env *env, std::string db_dir, const Comparator &comparator, CompressorRegistry *compressor_registry,
-               const Filter &filter, BlockCache *block_cache, VlogReaderCache *vlog_cache, Cache *cache)
+               const Filter &filter, BlockCache *block_cache, VlogReaderCache *vlog_cache, Cache *cache,
+               BatchReader *batch_reader = nullptr)
         : env_(env), db_dir_(std::move(db_dir)), comparator_(comparator), compressor_registry_(compressor_registry),
-          filter_(filter), block_cache_(block_cache), vlog_cache_(vlog_cache), cache_(cache), key_namespace_(cache) {}
+          filter_(filter), block_cache_(block_cache), vlog_cache_(vlog_cache), cache_(cache), key_namespace_(cache),
+          batch_reader_(batch_reader) {}
 
     ~TableCache() = default;
 
@@ -83,7 +84,7 @@ class TableCache {
 
         TableReader *reader = new TableReader(env_, table_data_filename(db_dir_, table_number),
                                               table_index_filename(db_dir_, table_number), table_number, block_cache_,
-                                              vlog_cache_, comparator_, compressor_registry_, filter_);
+                                              vlog_cache_, comparator_, compressor_registry_, filter_, batch_reader_);
         if (!reader->valid()) {
             const Status s = reader->status();
             delete reader;
@@ -128,6 +129,7 @@ class TableCache {
     VlogReaderCache *vlog_cache_ = nullptr;
     CacheWrapper cache_;
     CacheKeyNamespace key_namespace_;
+    BatchReader *batch_reader_ = nullptr;
 };
 
 } // namespace ANCHORDB_NAMESPACE

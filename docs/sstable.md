@@ -9,7 +9,7 @@ It covers:
 
 - the on-disk layout, validation rules, and checksums of every region;
 - how `TableWriter`, `DataWriter`, and `IndexWriter` build tables;
-- how `TableReader`, `IndexReader`, and the block readers read them;
+- how `TableReader`, `IndexReader`, `DataReader`, and the block readers read them;
 - how per-block compression ids resolve through `CompressorRegistry`;
 - tombstone and blob handling across data, index, and vLog files.
 
@@ -181,8 +181,23 @@ and `stored_size`:
    otherwise read the uncompressed length and decompress into a scratch buffer.
 4. Pass the uncompressed body to `IndexBlockReader`.
 
-The registry pointer is supplied by the caller (ultimately the DB) and is
-non-owning. `IndexReader` keeps the pointer for its lifetime.
+`IndexReader` also owns index-block caching and both synchronous and batched
+index lookups when constructed with a borrowed `BlockCache*`, `table_id`, and
+`BatchReader*`:
+
+- `read_block(block_index, pin, scratch, out)` performs cache lookup, raw frame
+  read, registry decompression, and cache insertion.
+- `lookup(key, entry)` runs filter → summary → index-block → exact-entry
+  matching synchronously.
+- `prepare_lookup(key)` checks the filter and summary, returns immediately on a
+  `BlockCache` hit, or stages the raw index-block read in `BatchReader`.
+  `resolve_lookup(key, entry)` validates completion, decompresses, caches, and
+  returns the matching `IndexBlockEntry`.
+- `lookup_pending()`, `lookup_completed()`, and `abort_lookup()` expose and
+  control the single in-flight async lookup.
+
+The registry, block-cache, and batch-reader pointers are supplied by the caller
+and are non-owning. `IndexReader` keeps them for its lifetime.
 
 ### Index writer / reader flow
 
@@ -200,7 +215,7 @@ non-owning. `IndexReader` keeps the pointer for its lifetime.
   the configured compressor id, filter id, metadata offsets, counts, and CRC).
 - Only index block bodies are compressed. Summary and filter bodies are always
   written verbatim and are never independently compressed.
-- On read, `IndexReader` and `TableReader` both use the per-block header id;
+- On read, `IndexReader` and `DataReader` both use the per-block header id;
   the summary's `stored_size` always includes the 1-byte header.
 
 ---
@@ -583,9 +598,26 @@ entry boundary. It does not materialize all entries into a vector.
   `blob_entry(index, &handle)` combines exact entry lookup with blob decoding.
 - `new_iterator()` iterates entries in key order with `key()` returning the
   user key and `value()` returning raw `value_bytes`.
-- The outer frame's `compressor_id`, sizes, and decompression are handled by
-  `TableReader` (using its `CompressorRegistry*`), not by `DataBlockReader`;
-  `DataBlockReader` only reads an uncompressed DataBlock body.
+- The outer frame's `compressor_id`, sizes, data-file bounds, caching, and
+  decompression are handled by `DataReader` (using its borrowed `BlockCache*`
+  and `CompressorRegistry*`), not by `DataBlockReader`; `DataBlockReader` only
+  reads an uncompressed DataBlock body.
+
+`DataReader` (`src/sstable/data_reader.{h,cc}`) owns the data-file header
+validation, the data `RandFile`, and both access paths:
+
+- `get(key, locator, value)` reads or pins the data block synchronously,
+  validates its slot/key through `DataBlockReader`, and copies the raw record
+  value bytes into `value`.
+- `prepare_read(locator)` checks `BlockCache` under `{table_id, block_offset,
+Data}` and otherwise stages a raw block read in the borrowed `BatchReader`.
+  `resolve_read(key, value)` validates completion, decompresses, caches, and
+  extracts the record value through `DataBlockReader`.
+- `read_pending()`, `read_completed()`, and `abort_read()` expose and control
+  the single in-flight async read.
+
+`DataReader` returns the raw stored value bytes; blob-handle decoding is done by
+`TableReader` because it depends on the index entry type.
 
 | Constant                     | Value     | Meaning                            |
 | ---------------------------- | --------- | ---------------------------------- |
@@ -700,35 +732,43 @@ for `-data.andb` and one `IndexWriter` for `-index.andb`:
 
 ### TableReader
 
-`TableReader` (`src/sstable/table_reader.{h,cc}`) reads both files using a
-borrowed `BlockCache*`, `VlogReaderCache*`, and `CompressorRegistry*`:
+`TableReader` (`src/sstable/table_reader.{h,cc}`) is the coordination layer
+over a borrowed `BlockCache*`, `VlogReaderCache*`, `CompressorRegistry*`, and
+optional `BatchReader*`. It owns an `IndexReader` and a `DataReader`, each of
+which handles its own file validation, block framing/decompression, caching, and
+single-flight batched block read:
 
-- **Open:** validates the 8-byte data file header, reads and validates the index
-  footer CRC/magic/version, loads the summary and optional filter, and checks
-  every summary locator lies before the summary region.
-- **Index blocks:** located via the summary (`block_offset`, `stored_size`),
-  read lazily, framed as `compressor_id(1B) + stored body`, and cached in
-  `BlockCache` by table id, offset, and block type after decompression.
-- **Data blocks:** located via index entries (`data_block_offset`,
-  `data_block_size`), validated against header fields and data file bounds, then
-  decompressed into a scratch buffer using the registry and cached in
-  `BlockCache`. `DataBlockReader` then parses the uncompressed body.
-- **Lookup:** `get()` first applies the filter (`key_may_match`), finds the
-  candidate index block through the summary, reads it, locates the index entry,
-  and resolves the value:
-  - **Tombstone:** returned directly from the index without data/vLog I/O.
-  - **Inline:** reads the referenced data record and returns its value bytes.
-  - **Blob:** decodes the `BlobHandle` from the data record, reads the complete
-    vLog record through `VlogReaderCache`, parses it with
+- **Open:** constructs `DataReader` (validates the data file header) and
+  `IndexReader` (validates the index footer CRC/magic/version, loads the summary
+  and optional filter, and checks every summary locator lies in range).
+- **Sync lookup `get()`:** delegates filter/summary/index-entry matching to
+  `IndexReader::lookup()`, then resolves the value:
+  - **Tombstone:** returned directly from the index entry without data/vLog I/O.
+  - **Inline:** `DataReader::get()` returns the raw record value bytes.
+  - **Blob:** `DataReader::get()` returns the encoded `BlobHandle` payload,
+    which `TableReader` decodes with `DataBlockReader::decode_blob()`, reads
+    through `VlogReaderCache`, parses with
     `parse_vlog(record, compressor_registry_, &parsed)`, and verifies the key
     and timestamp match the index entry.
-- **Iteration:** `new_iterator()` walks index blocks and data block records in
-  key order using the same cached block paths.
+- **Async lookup:** `TableReader` owns `AsyncState`
+  (`Idle`, `IndexPending`, `IndexReady`, `DataPending`, `DataReady`, `Done`,
+  `Failed`) and drives the three phases:
+  1. `prepare_index(key)` delegates to `IndexReader::prepare_lookup()`.
+  2. `prepare_data()` calls `IndexReader::resolve_lookup()` after the caller
+     executes the batch, then either short-circuits tombstones or delegates
+     data-block preparation to `DataReader::prepare_read()`.
+  3. `finish_get(out)` calls `DataReader::resolve_read()` after the second batch
+     execution, then extracts inline or blob values.
+     `TableReader` only stages operations; the caller calls
+     `BatchReader::execute()` between phases. `abort_async()` drains any pending
+     operation and resets both child readers and the state machine.
+- **Iteration:** `new_iterator()` stays synchronous over the cached block paths,
+  walking index blocks via `IndexReader::read_block()` and resolving entries
+  through `DataReader::get()`.
 
-For a standalone index file, `IndexReader` provides the same footer/summary/
-filter validation and per-block registry-based decompression without requiring
-a data file. `DataBlockReader` and `IndexBlockReader` operate only on already
-decompressed block bodies.
+`DataBlockReader` and `IndexBlockReader` operate only on already decompressed
+block bodies; all file framing, decompression, cache, and batch logic lives in
+`IndexReader` and `DataReader`.
 
 ---
 
@@ -752,17 +792,18 @@ fields all live in the index block):
 
 ## 9. Component Reference
 
-| Component                                | Files                             | Responsibility                                                                          |
-| ---------------------------------------- | --------------------------------- | --------------------------------------------------------------------------------------- |
-| `CompressorRegistry`                     | `src/util/compressor_registry.h`  | DB-owned add-only registry of codecs; built-ins prefilled; id lookup; compression level |
-| `DataBlockBuilder` / `DataBlockReader`   | `src/sstable/data_block.{h,cc}`   | Encode/parse uncompressed DataBlock bodies                                              |
-| `DataWriter`                             | `src/sstable/data_writer.{h,cc}`  | Write data file header, block frames, compression fallback, sync/close                  |
-| `IndexBlockBuilder` / `IndexBlockReader` | `src/sstable/index_block.{h,cc}`  | Encode/parse index block bodies                                                         |
-| `IndexWriter`                            | `src/sstable/index_writer.{h,cc}` | Write framed index blocks, summary, filter, footer                                      |
-| `SummaryBuilder` / `SummaryReader`       | `src/sstable/summary.{h,cc}`      | Map each index block's last key to offset and framed stored size                        |
-| `FilterBuilder` / `FilterReader`         | `src/sstable/filter.{h,cc}`       | Build and query the table-level key filter                                              |
-| `TableWriter`                            | `src/sstable/table_writer.{h,cc}` | Coordinate ordering, pending index entries, data/index finishing and abort cleanup      |
-| `IndexReader`                            | `src/sstable/index_reader.{h,cc}` | Standalone index-file reader with registry-based per-block decompression                |
-| `TableReader`                            | `src/sstable/table_reader.{h,cc}` | Read data/index files, blocks, blobs, and filter using caches and registry              |
-| `vLog` encode/parse                      | `src/sstable/vlog.h`              | Encode one vLog record and parse/decompress one record with registry lookup             |
-| `TableCache`                             | `src/sstable/table_cache.h`       | Cache opened `TableReader` instances and pass through the registry pointer              |
+| Component                                | Files                             | Responsibility                                                                            |
+| ---------------------------------------- | --------------------------------- | ----------------------------------------------------------------------------------------- |
+| `CompressorRegistry`                     | `src/util/compressor_registry.h`  | DB-owned add-only registry of codecs; built-ins prefilled; id lookup; compression level   |
+| `DataBlockBuilder` / `DataBlockReader`   | `src/sstable/data_block.{h,cc}`   | Encode/parse uncompressed DataBlock bodies                                                |
+| `DataWriter`                             | `src/sstable/data_writer.{h,cc}`  | Write data file header, block frames, compression fallback, sync/close                    |
+| `IndexBlockBuilder` / `IndexBlockReader` | `src/sstable/index_block.{h,cc}`  | Encode/parse index block bodies                                                           |
+| `IndexWriter`                            | `src/sstable/index_writer.{h,cc}` | Write framed index blocks, summary, filter, footer                                        |
+| `SummaryBuilder` / `SummaryReader`       | `src/sstable/summary.{h,cc}`      | Map each index block's last key to offset and framed stored size                          |
+| `FilterBuilder` / `FilterReader`         | `src/sstable/filter.{h,cc}`       | Build and query the table-level key filter                                                |
+| `TableWriter`                            | `src/sstable/table_writer.{h,cc}` | Coordinate ordering, pending index entries, data/index finishing and abort cleanup        |
+| `IndexReader`                            | `src/sstable/index_reader.{h,cc}` | Index-file reader: footer/summary/filter, cached/decompressed blocks, sync + async lookup |
+| `DataReader`                             | `src/sstable/data_reader.{h,cc}`  | Data-file reader: header, cached/decompressed blocks, sync + async entry reads            |
+| `TableReader`                            | `src/sstable/table_reader.{h,cc}` | Orchestrate index/data readers, async phases, blobs, and table iteration                  |
+| `vLog` encode/parse                      | `src/sstable/vlog.h`              | Encode one vLog record and parse/decompress one record with registry lookup               |
+| `TableCache`                             | `src/sstable/table_cache.h`       | Cache opened `TableReader` instances and pass through caches, registry, and batch reader  |

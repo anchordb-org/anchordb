@@ -1,4 +1,4 @@
-# AnchorDB
+![AnchorDB](.github/assets/anchordb-logo-dark.svg)
 
 > **Work in progress.** AnchorDB is under active development and is **not**
 > ready for production use. The public API, on-disk formats, and build setup may

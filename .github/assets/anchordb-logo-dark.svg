@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="22.7629 16.6039 646.0996 246.4934" width="646.1px" height="246.493px" preserveAspectRatio="none">
+  <g transform="matrix(1, 0, 0, 1, 6.467619, 100.973091)" id="object-3">
+    <title>hrizontal lockup logo</title>
+    <g transform="matrix(1, 0, 0, 1, 12.558806, -103.218666)" id="object-0" style="">
+      <title>icon</title>
+      <g transform="matrix(1, 0, 0, 1, -142.554794, 33.547604)">
+        <title>ring</title>
+        <path fill="#00C2CB" d="M 256.869 72.153 L 272.127 72.153 L 272.127 40.061 L 256.869 40.061 L 256.869 72.153 Z" style="stroke-width: 1;"/>
+        <path fill="#102B43" fill-rule="evenodd" clip-rule="evenodd" d="M 264.545 -14.041 C 283.446 -14.041 298.767 1.278 298.767 20.181 C 298.767 34.454 290.033 46.683 277.63 51.827 L 277.63 60.078 L 339.029 60.078 L 339.029 72.153 L 271.591 72.153 L 271.591 40.111 C 279.844 37.192 285.682 29.341 285.682 20.181 C 285.682 8.505 276.219 -0.956 264.545 -0.956 C 252.871 -0.956 243.408 8.505 243.408 20.181 C 243.408 29.341 249.246 37.192 257.499 40.111 L 257.499 72.153 L 190.062 72.153 L 190.062 60.078 L 251.46 60.078 L 251.46 51.827 C 239.057 46.683 230.323 34.454 230.323 20.181 C 230.323 1.278 245.644 -14.041 264.545 -14.041 Z" style="stroke-width: 1;"/>
+      </g>
+      <g>
+        <title>bars</title>
+        <rect x="78" y="114" width="84" height="11" rx="1.5" fill="#102B43"/>
+        <rect x="78" y="130" width="84" height="11" rx="1.5" fill="#102B43"/>
+        <rect x="78" y="146" width="84" height="11" rx="1.5" fill="#102B43"/>
+        <rect x="78" y="162" width="84" height="11" rx="1.5" fill="#102B43"/>
+      </g>
+      <g>
+        <title>anchor</title>
+        <path fill="#00C2CB" d="M 111.046 199.457 L 87.481 208.004 L 55.72 184.495 L 66.989 174.878 L 37.278 162.055 L 39.328 199.457 L 48.549 190.907 L 81.335 235.787 L 120.269 260.367 L 159.202 235.787 L 191.989 190.907 L 201.21 199.457 L 203.258 162.055 L 173.547 174.878 L 184.818 184.495 L 153.055 208.004 L 129.49 199.457 L 129.49 180.221 L 111.046 180.221 L 111.046 199.457 Z" style=""/>
+        <path fill="#102B43" fill-rule="evenodd" clip-rule="evenodd" d="M107 180 H113 V202 L86 212 L52 186 L62 177 L38 167 L40 198 L49 190 L82 230 L120 253 L158 230 L191 190 L200 198 L202 167 L178 177 L188 186 L154 212 L127 202 V180 H133 V196 L151 202 L177 183 L167 174 L210 156 L207 212 L195 202 L163 240 L120 266 L77 240 L45 202 L33 212 L30 156 L73 174 L63 183 L89 202 L107 196 Z"/>
+      </g>
+    </g>
+    <g transform="matrix(1, 0, 0, 1, -19.931561, -75.030212)">
+      <title>name</title>
+      <g transform="matrix(1, 0, 0, 1, 4.888, 15.991)">
+        <title>anchordb</title>
+        <text style="fill: rgb(16, 43, 67); font-family: &quot;Space Grotesk&quot;; font-size: 82px; font-weight: 600; white-space: pre;" transform="matrix(1, 0, 0, 1, -113.541084, 40.433315)"><tspan x="363.101" y="76.408">Anchor</tspan><tspan x="363.10101318359375" dy="1em">​</tspan><tspan x="363.10101318359375" dy="1em">​</tspan></text>
+        <text style="fill: rgb(0, 194, 203); font-family: &quot;Space Grotesk&quot;; font-size: 82px; font-weight: 600; white-space: pre;" y="117.302" x="533.178">DB</text>
+      </g>
+      <text style="fill: rgb(82, 104, 122); font-family: &quot;JetBrains Mono&quot;; font-size: 18px; font-weight: 600; letter-spacing: 2.5px; white-space: pre;" x="285.946" y="164.478"><title>lsm-tree-storage-engine</title>LSM-TREE STORAGE ENGINE</text>
+    </g>
+  </g>
+</svg>

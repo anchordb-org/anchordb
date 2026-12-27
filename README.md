@@ -11,48 +11,62 @@ compression, per-table filters, and a separate value log for large values.
 
 ## Status
 
-The storage primitives are largely implemented:
+> **In flux.** `src/sstable/` and `src/db/` are under active rework; interfaces,
+> on-disk formats, and invariants may change between commits. Some `src/db/`
+> files currently reference components being moved or rewritten.
 
-- Arena-backed skiplist memtable with timestamp/type-ordered entries
-  (`src/memtable/`)
-- Two-file SSTable format (`-data.andb` and `-index.andb`): data blocks, index
-  blocks, summary index, and per-table filters (`src/sstable/`, documented in
-  [`SSTABLE_FORMAT.md`](SSTABLE_FORMAT.md))
-- Table writer, table reader (including blob resolution through
-  `VlogReaderCache`), table iterator, and open-table cache
-  (`src/sstable/table_*.{h,cc}`, `table_cache.h`, `vlog_cache.h`)
+The storage primitives and supporting layers:
+
+- Arena-backed single-writer/multi-reader skiplist memtable with
+  timestamp/type-ordered entries (`src/memtable/`)
+- Two-file SSTable format (`-index.andb` and `-data.andb`): framed data blocks,
+  framed index blocks, summary, per-table filters, and 52-byte index footer.
+  Format version 1; documented in [`docs/sstable.md`](docs/sstable.md)
+- Active SSTable components: `DataBlock{Builder,Reader}`,
+  `DataWriter`/`DataReader`, `IndexBlock{Builder,Reader}`,
+  `IndexWriter`/`IndexReader`, `Summary{Builder,Reader}`,
+  `Filter{Builder,Reader}`, `TableWriter`, `TableReader`, and `TableCache`
+  (`src/sstable/`)
 - vLog record encoding/decoding with per-record compression
-  (`src/sstable/vlog.h`)
+  (`src/sstable/vlog.h`), resolved by `TableReader` through `VlogReaderCache`
+  (`src/sstable/vlog_cache.h`)
+- `CompressorRegistry`: DB-owned, add-only codec registry used by readers to
+  resolve on-disk compressor ids; compression is reported in headers, never as
+  an entry type (`src/util/compressor_registry.h`)
 - Generic record log shared by the write-ahead log and MANIFEST
   (`src/db/log.{h,cc}`, `wal.h`, `manifest.{h,cc}`)
-- Version metadata, `VersionEdit` encoding, MANIFEST replay and snapshots
+- Version metadata, `VersionEdit` encoding, MANIFEST replay and version sets
   (`src/db/version*`, `manifest*`, `file_metadata.h`)
-- Flush job that writes a memtable to an SSTable (`src/db/flush.{h,cc}`)
-- Cache layer: LRU, LIRS, CLOCK-Pro, and ARC replacement policies with
-  Robin Hood, linear, and Swiss hash-map backends (`src/cache/`)
-- Block cache, table cache, and vLog reader cache (`src/sstable/`)
-- Bloom, cuckoo, and ribbon filters (`src/util/filter/`)
+- Flush job that writes one immutable memtable to an SSTable and returns its
+  `FileMetaData` (`src/db/flush.{h,cc}`)
+- Cache layer: LRU, LIRS, CLOCK-Pro, and ARC replacement policies behind a
+  16-shard `ShardedCache`, with Robin Hood, linear, and Swiss hash-map backends
+  (`src/cache/`)
+- Block cache, table cache, and vLog reader cache (`src/sstable/`:
+  `block_cache.h`, `table_cache.h`, `vlog_cache.h`)
+- Filters: bloom, cuckoo, and ribbon (`src/util/filter/`)
 - Environment and file layers, with optional `io_uring` on Linux, `O_DIRECT`,
   and Windows IOCP (`src/env/`, `src/file/`)
+- Memory helpers: arena allocator, 4096-byte-aligned buffers, and object pools
+  (`src/memory/`)
 - Compression codecs: zstd, snappy, lz4, and zlib (`src/util/compressor.cc`)
-- Read helpers: `EntryIterator`, `ResolvingIterator`, `PointLookup`, and a
-  forward-only `MergeScan` (`src/db/`)
+- DB-level read helpers under `src/db/`: `ResolvingIterator`, `PointLookup`, and
+  a forward-only `MergeScan`; write helpers for WAL/MANIFEST records and flush
 
 The layers that tie them together are still being built:
 
-- Compaction driver
+- Compaction driver (no `Compaction`/`CompactionJob` yet)
 - vLog write path and garbage collection
-- Snapshots (point lookup and merge scan currently reject non-latest reads)
-- Public `db.h` and a DB facade
+- Snapshots (point lookup and merge scan currently target latest-only reads)
+- Public `db.h` and a DB facade; nothing opens a database yet
 - Recovery wiring for the full database lifecycle
 - Broader tests and benchmarks
 
 The memtable stores unresolved entries: blob entries carry an encoded
 `BlobHandle` and are not read back through the memtable. `TableReader` resolves
 blob entries by reading the referenced vLog record through `VlogReaderCache`.
-DB-level read components expect a blob resolver, but the DB write path and full
-integration are not complete yet. The API and on-disk formats should be
-considered unstable.
+The DB write path and full integration are not complete yet, so the API and
+on-disk formats should be considered unstable.
 
 ## Requirements
 
@@ -121,22 +135,25 @@ when supported.
   `anchordb_namespace.h`, `export.h`)
 - `src/` — implementation, grouped by subsystem:
   - `cache/` — LRU, LIRS, CLOCK-Pro, ARC, ring, and sharded cache wrapper
-  - `db/` — internal formats, WAL/MANIFEST logs, flush, versioning, and read helpers
+  - `db/` — internal formats, WAL/MANIFEST logs, flush, versioning, and
+    read helpers (`ResolvingIterator`, `PointLookup`, `MergeScan`)
   - `env/` — platform environment and POSIX/Windows I/O
-  - `file/` — file naming, POSIX and Windows readers/writers, locking, and file utilities
+  - `file/` — file naming, POSIX and Windows readers/writers, batch readers,
+    locking, and file utilities
   - `memory/` — arena allocator, aligned buffers, and object pools
   - `memtable/` — skiplist and memtable table
   - `port/` — platform and portability definitions
   - `sstable/` — data/index blocks, summary, filters, table writer/reader,
     caches, and vLog encoding
-  - `util/` — coding, CRC32, hashing, compression, filters, map/list containers,
-    logging, and thread pool
+  - `util/` — coding, CRC32, hashing, compression and codec registry, filters,
+    map/list containers, logging, and thread pool
 - `tests/` — GoogleTest suite
+- `docs/` — format and design documentation
 
 ## Documentation
 
-- [SSTABLE_FORMAT.md](SSTABLE_FORMAT.md) — binary layout of index/data files,
-  filters, and vLog entries
+- [docs/sstable.md](docs/sstable.md) — binary layout of the index/data files,
+  index/data blocks, summary, filters, vLog entries, and component reference
 - [AGENTS.md](AGENTS.md) — contributor and agent instructions
 
 ## License
